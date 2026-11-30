@@ -144,30 +144,8 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(() => () => { stores.clear() }, 'vibe-guard: store cache')
 
-  // --- 1. bare-invocation decoration on the host /permission command --------
-  ctx.effect(() => command.decorate({
-    name: 'permission',
-    // Capability filter: only sessions with a resolvable Vibe Guard view.
-    available: (session: any) => {
-      const store = stores.get(session.sessionId)
-      return store !== undefined && store.getSnapshot().view !== null
-    },
-    ui: {
-      kind: 'popupSelect',
-      options: async (session: any) => {
-        const view = await viewOf(session.sessionId)
-        if (view === null) throw new Error(t('error'))
-        return optionsOf(view, t)
-      },
-      // The `state` row is informational; only the three outcomes move a knob.
-      onSelect: async (option: any, session: any) => {
-        const tier = option.id as Tier
-        if (!TIERS.includes(tier)) return
-        await postJson('tier', { session: session.sessionId, tier })
-        await refresh(session.sessionId, t)
-      },
-    },
-  }), 'vibe-guard: /permission decoration')
+  // ponytail: /permission decoration removed — dsh 0.2.2 decorates it itself (duplicate throws,
+  // which broke ui-permission-presets). Tier switching lives in the sidebar tab.
 
   // --- 2. right-sidebar tab ---------------------------------------------------
   ctx.effect(() => ctx.sidebarRightTabs.register({
