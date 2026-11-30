@@ -1,12 +1,18 @@
 // Build dsh-vibe-guard: host ESM + client CJS wrapped in the
 // window.__ModuleLoader__ banner. Run with: node scripts/build.mjs
-// esbuild is not installed in this repo; resolve it from the local node_modules
-// when present, otherwise from the existing dsh-projects install.
+// esbuild is a devDependency; resolve it from this package's own node_modules.
+// DSH_BUILD_ESBUILD lets a local checkout point at an existing install without
+// hardcoding another project's path in the published script.
 let build
 try {
   ;({ build } = await import('esbuild'))
 } catch {
-  ;({ build } = await import('/home/jo/dsh/leavingClaude/dsh-projects/node_modules/esbuild/lib/main.js'))
+  const fallback = process.env.DSH_BUILD_ESBUILD
+  if (fallback === undefined) {
+    console.error('esbuild not found. Run `npm install` or set DSH_BUILD_ESBUILD to an esbuild main module.')
+    process.exit(1)
+  }
+  ;({ build } = await import(fallback))
 }
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
