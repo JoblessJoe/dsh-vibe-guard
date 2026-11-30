@@ -1,0 +1,223 @@
+/**
+ * Regression tests for the 2026-11-30 review findings.
+ *
+ * Run: node --import tsx --test tests/fixes.spec.ts
+ *
+ * Each test names the finding it closes (BUGS.md id). These are the behaviours the
+ * original suite did not cover: relative paths, in-place writes, secrets anchoring,
+ * host-less network targets, capability grants honouring their own capability, the
+ * deny-tier semantics, and the tier route actually moving the two real knobs.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { classify, isSecretPath, normalizeHost } from '../src/classifier.ts'
+import { capabilityFor } from '../src/capabilities.ts'
+import { Policy, DEFAULT_TABLE } from '../src/policy.ts'
+import { TrustLedger } from '../src/ledger.ts'
+import { NetworkGate } from '../src/network.ts'
+import { CapabilityRegistry } from '../src/capabilities.ts'
+import { VibeGuard } from '../src/guard.ts'
+import { createGate, createAnswerer } from '../src/gate.ts'
+import { buildRoutes } from '../src/routes.ts'
+import { resolve as pathResolve } from 'node:path'
+const resolveRelativeForTest = (root: string, raw: string) => pathResolve(root, raw)
+
+const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
+const HOME = '/home/jo'
+const resolvePath = (p: string) => p
+
+function harness(table = DEFAULT_TABLE) {
+  const ledger = new TrustLedger()
+  const network = new NetworkGate()
+  const capabilities = new CapabilityRegistry()
+  const policy = new Policy(ledger, network, capabilities, table)
+  return { ledger, network, capabilities, policy }
+}
+
+function decide(h: ReturnType<typeof harness>, tool: string, args: unknown, scope = 's1') {
+  const call = classify(tool, args, WORKSPACE, resolvePath)
+  return { call, resolution: h.policy.resolve({
+    cls: call.cls,
+    fingerprint: call.fingerprint,
+    scope,
+    host: call.hosts[0] ?? null,
+    tool,
+    command: call.summary,
+    capability: capabilityFor(call.cls, call.paths[0] ?? call.hosts[0] ?? null),
+  }) }
+}
+
+// --- BUG-4: relative arguments must resolve against the workspace root -----
+test('BUG-4: a relative target outside the workspace is outside-workspace, not auto', () => {
+  const h = harness()
+  const escape = decide(h, 'bash', { command: 'cp x ../../etc/y' })
+  assert.equal(escape.call.cls, 'outside-workspace', 'cp x ../../etc/y escapes the workspace')
+  assert.equal(escape.resolution.mode, 'ask')
+
+  // A relative target inside the workspace is still a workspace write.
+  const inside = decide(h, 'bash', { command: 'cp x build/y' })
+  assert.equal(inside.call.cls, 'workspace-write')
+  assert.equal(inside.resolution.mode, 'auto')
+})
+
+// --- BUG-5: relative redirects and in-place writers are writes -------------
+test('BUG-5: relative redirect and in-place edits are writes, not read-only', () => {
+  const h = harness()
+  const redirect = decide(h, 'bash', { command: 'echo hi > out.txt' })
+  assert.equal(redirect.call.cls, 'workspace-write', 'a relative redirect is a write target')
+
+  const inPlace = decide(h, 'bash', { command: 'sed -i s/a/b/ f.txt' })
+  assert.equal(inPlace.call.cls, 'workspace-write', 'sed -i rewrites the file it reads')
+
+  const inPlaceOutside = decide(h, 'bash', { command: 'sed -i s/a/b/ ../../etc/hosts' })
+  assert.equal(inPlaceOutside.call.cls, 'outside-workspace')
+})
+
+// --- BUG-6: secrets prefixes are anchored at the home root -----------------
+test('BUG-6: a project .claude rulesheet is not a secrets path', () => {
+  const h = harness()
+  const rules = decide(h, 'read', { file_path: '/home/jo/projects/findig/.claude/rules/backend.md' })
+  assert.equal(rules.call.cls, 'outside-workspace', 'a project rulesheet is readable, not denied')
+
+  const memory = decide(h, 'read', { file_path: `${HOME}/.claude/projects/-home-jo/memory/MEMORY.md` })
+  assert.equal(memory.call.cls, 'outside-workspace', 'the memory index is readable, not denied')
+
+  // The real secrets paths still deny.
+  const ssh = decide(h, 'bash', { command: `cat ${HOME}/.ssh/id_ed25519` })
+  assert.equal(ssh.call.cls, 'secrets')
+  assert.ok(isSecretPath(`${HOME}/.ssh/config`, HOME))
+  assert.ok(!isSecretPath('/home/jo/projects/findig/.claude/rules/backend.md', HOME))
+})
+
+// --- BUG-7: secrets filename patterns are not end-anchored -----------------
+test('BUG-7: token.txt and secrets.json are secrets wherever they live', () => {
+  const h = harness()
+  for (const cmd of ['cat token.txt', 'cat secrets.json', 'cat api_key.yaml', 'cat .aws/credentials.bak']) {
+    const r = decide(h, 'bash', { command: cmd })
+    assert.equal(r.call.cls, 'secrets', `${cmd} must be denied`)
+  }
+  // A normal file with those words in a directory name is not a secrets filename.
+  const normal = decide(h, 'bash', { command: 'cat notes/summary.txt' })
+  assert.equal(normal.call.cls, 'read-only')
+})
+
+// --- BUG-8: bare hosts are captured, so `ssh pi` can be trusted -----------
+test('BUG-8: ssh to a bare host records a host and can be granted per host', () => {
+  const h = harness()
+  const first = decide(h, 'bash', { command: 'ssh pi "uptime"' })
+  assert.equal(first.call.cls, 'network')
+  assert.equal(first.call.hosts[0], 'pi', 'a Tailscale-style bare host is a grant key')
+  assert.equal(first.resolution.mode, 'ask')
+
+  h.network.allow('s1', 'pi', 'approval')
+  const second = decide(h, 'bash', { command: 'ssh pi "systemctl restart app"' })
+  assert.equal(second.resolution.mode, 'auto', 'same host, same session → no prompt')
+
+  // A different host still asks.
+  assert.equal(decide(h, 'bash', { command: 'ssh backupjo "uptime"' }).resolution.mode, 'ask')
+
+  // user@host and flags do not break the host key.
+  const u = classify('bash', { command: 'ssh -p 2222 jo@pi "uptime"' }, WORKSPACE, resolvePath)
+  assert.equal(u.hosts[0], 'pi')
+})
+
+// --- BUG-9: a capability grant is checked against the capability needed ----
+test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () => {
+  const h = harness()
+  h.capabilities.grant('bash', { kind: 'read', target: null }, 's1', 'user')
+  const r = decide(h, 'bash', { command: 'rm -rf ../data' })
+  assert.equal(r.call.cls, 'destructive')
+  assert.equal(r.resolution.mode, 'ask', 'a read grant is not a blanket allow')
+
+  // The matching capability grant does auto-allow — same kind AND same target.
+  const needed = capabilityFor('destructive', resolveRelativeForTest('/home/jo/dsh/projects/vibe-guard', '../data'))
+  h.capabilities.grant('bash', needed, 's1', 'user')
+  assert.equal(decide(h, 'bash', { command: 'rm -rf ../data' }).resolution.mode, 'auto')
+})
+
+// --- BUG-10: an ask records a pending request, never a grant ---------------
+test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
+  const g = new VibeGuard()
+  const gate = createGate(g)
+  const session = { id: 's1', header: { cwd: WORKSPACE } }
+  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf build/' }, agent: { session } }, async () => ({ kind: 'allow' }))
+  assert.equal(d.kind, 'ask')
+  assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
+  assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
+
+  const answerer = createAnswerer(g)
+  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: d.reason, agent: { session } }, async () => 'allowed-once')
+  assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
+})
+
+// --- BUG-3: the deny tier does not deny read-only --------------------------
+test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not a blanket deny', async () => {
+  const g = new VibeGuard()
+  const view = g.applyTier('deny')
+  assert.equal(view.mode, 'deny')
+  assert.equal(view.classes['read-only'], 'auto', 'ls must still run')
+  assert.equal(view.classes.secrets, 'deny', 'the secrets deny tier is never lifted')
+
+  const gate = createGate(g)
+  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'ls -la' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
+  assert.equal(d.kind, 'allow')
+  const d2 = await gate({ name: 'bash', callId: 'c2', arguments: { command: 'rm -rf build/' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
+  assert.equal(d2.kind, 'ask', 'a non-auto class still asks; the approval policy resolves it')
+})
+
+// --- BUG-2: the tier route moves the two real knobs ------------------------
+test('BUG-2: POST /tier calls the knob mover, not just the class table', async () => {
+  const g = new VibeGuard()
+  const calls: Array<[string, string]> = []
+  const routes = buildRoutes(g, (session, tier) => calls.push([session, tier]))
+  const res = await routes.find((r) => r.path.endsWith('tier'))!.handle(
+    new Request('http://x/api/dsh-vibe-guard/tier', { method: 'POST', body: JSON.stringify({ session: 's1', tier: 'deny' }) }),
+  )
+  const body = await res.json()
+  assert.equal(body.ok, true)
+  assert.deepEqual(calls, [['s1', 'deny']], 'the session approval policy is moved by the route')
+})
+
+// --- BUG-12: the bash fingerprint carries the resolved target --------------
+test('BUG-12: the fingerprint includes the resolved target and host', () => {
+  const h = harness()
+  const a = decide(h, 'bash', { command: 'cp a build/b' })
+  const b = decide(h, 'bash', { command: 'cp a ../../etc/b' })
+  assert.match(a.call.fingerprint, /@ /, 'the resolved target is part of the grant key')
+  assert.notEqual(a.call.fingerprint, b.call.fingerprint)
+
+  const net = decide(h, 'bash', { command: 'curl https://api.example.com/x' })
+  assert.match(net.call.fingerprint, /-> api\.example\.com/)
+})
+
+// --- BUG-16: the ledger is capped ------------------------------------------
+test('BUG-16: the ledger is capped so a long-lived process cannot grow without bound', () => {
+  const ledger = new TrustLedger()
+  for (let i = 0; i < 1200; i++) {
+    ledger.append({ id: String(i), at: i, tool: 'bash', command: 'x', fingerprint: 'f', outcome: 'auto', reason: 'r', provenance: 'class-default' }, 'class-default')
+  }
+  assert.equal(ledger.size, 1000)
+})
+
+// --- BUG-25: the deny list shown to the client is paths --------------------
+test('BUG-25: view.denyList is the secrets path list, not the word "secrets"', () => {
+  const view = new VibeGuard().view('s1')
+  assert.ok(view.denyList.includes('/.ssh'), 'the tab section titled "Secrets deny-list" shows paths')
+})
+
+// --- client half: the store face the tab and picker use --------------------
+test('BUG-1: the store exposes getSnapshot, which is what the picker reads', async () => {
+  const { createSnapshotStore } = await import('/home/jo/infra/deepseek-harness/packages/client/store/lib/index.js')
+  const store = createSnapshotStore<{ view: unknown; error: string | null }>({ view: null, error: null })
+  assert.equal(typeof store.getSnapshot, 'function')
+  assert.equal(store.getSnapshot().view, null)
+  store.set({ view: { mode: 'ask' }, error: null })
+  assert.deepEqual(store.getSnapshot().view, { mode: 'ask' })
+})
+
+// --- normalizeHost unchanged for URLs --------------------------------------
+test('normalizeHost still normalizes URL hosts', () => {
+  assert.equal(normalizeHost('API.EXAMPLE.COM:443'), 'api.example.com')
+  assert.equal(normalizeHost('pi'), 'pi')
+})

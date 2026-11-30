@@ -31,16 +31,7 @@ import { createGate, createAnswerer } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
-import type { Tier } from './client/face.ts'
-
-/** Class table implied by a tier. The secrets deny tier is never lifted. */
-function tableForTier(tier: Tier): ClassTable {
-  const base = { ...DEFAULT_TABLE }
-  if (tier === 'auto') {
-    for (const cls of Object.keys(base)) if (cls !== 'secrets') base[cls as keyof ClassTable] = 'auto'
-  }
-  return base
-}
+import type { Tier } from './tier.ts'
 
 export class VibeGuardService extends Service {
   static inject = ['sessions', 'approval', 'sessionProjections']
@@ -70,7 +61,7 @@ export class VibeGuardService extends Service {
    * `ask`; they differ only in the class table, which is plugin state.
    */
   apply(sessionId: string, tier: Tier): void {
-    Object.assign(this.core.policy.table, tableForTier(tier))
+    this.core.applyTier(tier)
     const sessions = (this.ctx as { sessions?: { get?: (id: string) => unknown } }).sessions
     const session = sessions?.get?.(sessionId)
     if (session === undefined) return // plugin state only; no Session to move the knobs on
@@ -105,9 +96,10 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
   })
 
   // 3. Web routes — the /api channel is the only way the client half can read the
-  //    host's state. A tui profile still gets the agent tools.
+  //    host's state. A tui profile still gets the agent tools. The tier route must
+  //    move the two real knobs through the service, not just the class table.
   if (ctx.connection?.fetch?.register) {
-    for (const route of buildRoutes(core)) {
+    for (const route of buildRoutes(core, (sessionId, tier) => service.apply(sessionId, tier))) {
       ctx.effect(
         () => ctx.connection.fetch.register({
           path: route.path,
@@ -139,8 +131,10 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
         denyList: view.denyList,
         networkAllowlist: view.networkAllowlist,
         grants: view.grants,
+        capabilityGrants: view.capabilityGrants,
+        pending: view.pending,
         ledgerSize: view.ledger.length,
-        decisions: core.audit.view(scope).slice(-20),
+        decisions: view.decisions.slice(-20),
       }
     },
     vibe_guard_revoke: (args) => ({
@@ -158,5 +152,5 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
 }
 
 export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView }
-export { createGate, resolveAsk } from './gate.ts'
+export { createGate, createAnswerer, resolvePath } from './gate.ts'
 export { VibeGuard } from './guard.ts'

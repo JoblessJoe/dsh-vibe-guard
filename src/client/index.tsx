@@ -33,7 +33,7 @@ import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './VibeG
 export const name = 'dsh-vibe-guard-client'
 
 /** Services this client needs from the harness. */
-export const inject = ['slots', 'locale', 'commandUi', 'sessions', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'commandUi', 'sidebarRightTabs']
 
 const TAB_ID = 'dsh-vibe-guard'
 const TIERS: readonly Tier[] = ['auto', 'ask', 'deny']
@@ -41,7 +41,7 @@ const TIERS: readonly Tier[] = ['auto', 'ask', 'deny']
 /** One store per Session/Project; the tab and the picker read the same store. */
 const stores = new Map<SessionId, SnapshotStore<VibeGuardState>>()
 
-let appCtx: ClientContext | null = null
+
 
 /**
  * The host is reached through the /api channel, not a service read: a client
@@ -130,7 +130,7 @@ function optionsOf(view: VibeGuardView, t: TranslateNS<typeof NS>): SelectOption
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  appCtx = ctx
+
   const t = ctx.locale.bind(NS)
   const command = ctx.get('commandUi') as CommandUiContract
 
@@ -148,8 +148,10 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => command.decorate({
     name: 'permission',
     // Capability filter: only sessions with a resolvable Vibe Guard view.
-    available: (session: any) => stores.get(session.sessionId)?.get().view !== undefined
-      && stores.get(session.sessionId)?.get().view !== null,
+    available: (session: any) => {
+      const store = stores.get(session.sessionId)
+      return store !== undefined && store.getSnapshot().view !== null
+    },
     ui: {
       kind: 'popupSelect',
       options: async (session: any) => {

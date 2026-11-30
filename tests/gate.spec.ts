@@ -38,8 +38,10 @@ test('write outside workspace returns ask, not deny', async () => {
   const d = await gate({ name: 'write', callId: 'c2', arguments: { file_path: '/home/jo/other/x.ts' }, agent: { session } }, allowNext)
   assert.equal(d.kind, 'ask')
   assert.match(d.reason, /outside-workspace/)
-  assert.ok(g.capabilities.view('s1').grants.some((gr) => gr.capability.kind === 'write'),
-    'the capability being asked for is recorded so the UI can show it')
+  assert.ok(g.capabilities.view('s1').pending.some((p) => p.capability.kind === 'write'),
+    'the capability being asked for is recorded as a pending request, not a grant')
+  assert.equal(g.capabilities.view('s1').grants.length, 0,
+    'an ask records a pending request only — no authority before a user decision')
 })
 
 test('secrets path denies even when a grant exists for the exact command', async () => {

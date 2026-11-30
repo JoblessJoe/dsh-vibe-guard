@@ -31,11 +31,21 @@ export interface ActiveGrant {
   source: 'user' | 'approval'
 }
 
+/** An open question: what the call needs, before anyone has decided. Not authority. */
+export interface PendingRequest {
+  tool: string
+  capability: Capability
+  scope: string
+  callId: string | undefined
+  at: number
+}
+
 export const CAPABILITY_TTL_MS = 24 * 60 * 60 * 1000
 
 export class CapabilityRegistry {
   private declared = new Map<string, DeclaredTool>()
   private grants = new Map<string, ActiveGrant>()
+  private pending = new Map<string, PendingRequest>()
 
   /** Whether a tool already has a declaration. */
   has(name: string): boolean {
@@ -47,6 +57,21 @@ export class CapabilityRegistry {
     const entry = { name, capabilities }
     this.declared.set(name, entry)
     return entry
+  }
+
+  /** Record an open ask. This is presentation state for the UI, not a grant: the
+   * gate must not answer on the pipeline's behalf, so nothing here can make a
+   * later call auto-pass. */
+  request(tool: string, capability: Capability, scope: string, callId: string | undefined): PendingRequest {
+    const r: PendingRequest = { tool, capability, scope, callId, at: Date.now() }
+    this.pending.set(`${scope}\u0000${callId ?? r.at}`, r)
+    return r
+  }
+
+  /** Close an open request once the answerer has decided. */
+  settle(scope: string, callId: string | undefined): void {
+    if (callId === undefined) return
+    this.pending.delete(`${scope}\u0000${callId}`)
   }
 
   /**
@@ -90,10 +115,11 @@ export class CapabilityRegistry {
     return removed
   }
 
-  view(scope: string): { declared: DeclaredTool[]; grants: ActiveGrant[] } {
+  view(scope: string): { declared: DeclaredTool[]; grants: ActiveGrant[]; pending: PendingRequest[] } {
     return {
       declared: [...this.declared.values()],
       grants: [...this.grants.values()].filter((g) => g.scope === scope),
+      pending: [...this.pending.values()].filter((p) => p.scope === scope),
     }
   }
 }

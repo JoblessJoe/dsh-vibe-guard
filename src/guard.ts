@@ -10,6 +10,7 @@ import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
 import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
 import { CapabilityRegistry, type Capability } from './capabilities.ts'
+import { SECRET_PREFIXES } from './classifier.ts'
 import { Audit, type Decision } from './audit.ts'
 
 /** Tools whose arguments carry a command string. */
@@ -20,10 +21,14 @@ export const PATH_TOOLS = new Set(['write', 'edit', 'read'])
 export interface VibeGuardView {
   mode: 'auto' | 'ask' | 'deny'
   classes: Record<string, 'auto' | 'ask' | 'deny'>
+  /** The secrets deny tier as paths, not as the word "secrets". */
   denyList: string[]
   networkAllowlist: Array<{ domain: string; grantedAt: number; source: 'user' | 'approval' }>
   grants: Array<{ fingerprint: string; scope: string; expiresAt: number | null; source: 'user' | 'approval' }>
-  ledger: Array<{ id: string; at: number; tool: string; command: string; outcome: Outcome; reason: string; provenance: string }>
+  capabilityGrants: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; grantedAt: number; expiresAt: number | null; source: 'user' | 'approval' }>
+  pending: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; at: number }>
+  ledger: Array<{ id: string; at: number; tool: string; command: string; fingerprint: string; outcome: Outcome; reason: string; provenance: string }>
+  decisions: Array<{ id: string; at: number; session: string; tool: string; command: string; fingerprint: string; cls: string; outcome: Outcome; reason: string; provenance: string }>
   revoke(fingerprint: string): boolean
 }
 
@@ -40,10 +45,8 @@ export class VibeGuard {
   readonly capabilities = new CapabilityRegistry()
   readonly audit = new Audit()
   readonly policy: Policy
-  /** callId → host, so the answerer can map an approval back to the domain it approved. */
-  readonly hostsByCall = new Map<string, string>()
-  /** callId → fingerprint, so an approval can be recorded against the exact parsed command. */
-  readonly fingerprintsByCall = new Map<string, string>()
+  /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
+  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string }>()
 
   constructor(table: ClassTable = DEFAULT_TABLE) {
     this.policy = new Policy(this.ledger, this.network, this.capabilities, table)
@@ -55,13 +58,17 @@ export class VibeGuard {
 
   view(session: string): VibeGuardView {
     const scope = this.ledger.view(session)
+    const caps = this.capabilities.view(session)
     return {
       mode: this.currentTier(),
       classes: this.policy.table,
-      denyList: Object.entries(this.policy.table).filter(([, m]) => m === 'deny').map(([c]) => c),
+      denyList: SECRET_PREFIXES.map((p) => p),
       networkAllowlist: this.network.view(session),
       grants: scope.grants,
+      capabilityGrants: caps.grants,
+      pending: caps.pending,
       ledger: scope.ledger,
+      decisions: this.audit.view(session),
       revoke: (fingerprint: string) => this.revoke(fingerprint),
     }
   }
@@ -75,14 +82,19 @@ export class VibeGuard {
   private tier: 'auto' | 'ask' | 'deny' = 'ask'
 
   /**
-   * Apply a tier to the class table. The secrets deny tier is never lifted — a
-   * tier of `auto` makes every class auto except secrets.
+   * Apply a tier to the class table. The secrets deny tier is never lifted.
+   *
+   * `auto` makes every class auto except secrets. `ask` and `deny` share the same
+   * class table — they differ in the approval policy, not here: `deny` is the
+   * headless stance where the approval policy is `never`, so an ask resolves to a
+   * deterministic rejection. A `deny` tier must not deny `ls`: auto classes stay
+   * auto.
    */
   applyTier(tier: 'auto' | 'ask' | 'deny'): VibeGuardView {
     this.tier = tier
     for (const cls of Object.keys(this.policy.table)) {
       if (cls === 'secrets') continue
-      this.policy.table[cls as keyof typeof this.policy.table] = tier
+      this.policy.table[cls as keyof typeof this.policy.table] = tier === 'auto' ? 'auto' : DEFAULT_TABLE[cls as keyof ClassTable]
     }
     return this.view('current')
   }

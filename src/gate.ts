@@ -12,8 +12,7 @@
  * @module dsh-vibe-guard/gate
  */
 
-import { lstatSync, realpathSync } from 'node:fs'
-import { classify } from './classifier.ts'
+import { classify, resolvePath } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
@@ -22,7 +21,7 @@ export interface GateExec {
   name: string
   callId?: string
   arguments: unknown
-  agent?: { session?: { id?: string; header?: { cwd?: string }; append?: (event: string, data: unknown) => void } }
+  agent?: { session?: { id?: string; header?: { cwd?: string } } }
   signal?: AbortSignal
 }
 
@@ -61,6 +60,7 @@ export function createGate(guard: VibeGuard) {
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
     const scope = session?.id ?? 'session:anonymous'
     const host = call.hosts[0] ?? null
+    const capability = capabilityFor(call.cls, call.paths[0] ?? host)
 
     const resolution = guard.policy.resolve({
       cls: call.cls,
@@ -69,6 +69,7 @@ export function createGate(guard: VibeGuard) {
       host,
       tool: exec.name,
       command: call.summary,
+      capability,
     })
 
     const decision = {
@@ -85,28 +86,19 @@ export function createGate(guard: VibeGuard) {
     }
     guard.audit.record(decision)
 
-    // Persist through the host session log when one is open. A bare event between
-    // turns is crash-tail garbage on reload, so skip the durable write when there
-    // is no open turn.
-    if (typeof session?.append === 'function') {
-      try {
-        session.append('vibe-guard/decision', decision)
-      } catch {
-        /* not turn-enclosed: audit keeps it, the session log does not */
-      }
-    }
-
     if (resolution.mode === 'deny') return { kind: 'deny', reason: resolution.reason }
     if (resolution.mode === 'auto') return next()
 
-    // ask. Record the capability the call needs so the UI can show what is being
-    // asked for, and remember the call so the answerer can map the outcome back to
-    // the exact parsed command and domain. Then hand the decision to the pipeline,
-    // which resolves it through ctx.approval and fails closed without an answerer.
-    guard.capabilities.grant(exec.name, capabilityFor(call.cls, call.paths[0] ?? host), scope, 'approval')
+    // ask. Record the capability the call NEEDS as a pending request — not a
+    // grant. A grant exists only after a user-sourced decision; recording one at
+    // ask time would let the gate answer on the pipeline's behalf. The pending
+    // request is what the UI shows while the question is open. There is no
+    // `Session.append(event, data)` seam in the harness, so the audit stays
+    // in-process and the host's own `approval/asked` + `approval/decided` pair is
+    // the durable record.
     if (exec.callId !== undefined) {
-      if (host !== null) guard.hostsByCall.set(exec.callId, host)
-      guard.fingerprintsByCall.set(exec.callId, call.fingerprint)
+      guard.requestsByCall.set(exec.callId, { tool: exec.name, capability, scope, host, fingerprint: call.fingerprint })
+      guard.capabilities.request(exec.name, capability, scope, exec.callId)
     }
 
     return { kind: 'ask', reason: resolution.reason, displayReason: resolution.displayReason }
@@ -129,28 +121,33 @@ export function createAnswerer(guard: VibeGuard) {
 
     const session = req.agent?.session
     const scope = session?.id ?? 'session:anonymous'
+    const request = guard.requestsByCall.get(req.callId)
     const entry = {
       id: req.id ?? req.callId ?? crypto.randomUUID(),
       at: Date.now(),
       tool: req.toolName,
       command: req.reason ?? '',
+      fingerprint: request?.fingerprint ?? '',
       outcome: 'approved' as const,
       reason: req.reason ?? 'approved by the answerer',
       provenance: 'approval-click' as const,
     }
     guard.ledger.append(entry, 'approval-click')
+    guard.capabilities.settle(scope, req.callId)
+    if (req.callId !== undefined) guard.requestsByCall.delete(req.callId)
+
+    if (request === undefined) return outcome
 
     // A network approval is a domain grant for the session.
-    const host = guard.hostsByCall.get(req.callId)
-    if (host !== undefined) guard.network.allow(scope, host, 'approval')
+    if (request.host !== null) guard.network.allow(scope, request.host, 'approval')
 
     // A one-shot approval is NOT a grant: `allowed-once` applies only to that
     // request. A persistent grant appears only after N identical prior approvals
     // (or an explicit user action in the UI) — never from the answerer deciding
     // on its own.
-    const fingerprint = guard.fingerprintsByCall.get(req.callId)
-    if (fingerprint !== undefined && guard.ledger.countApproval(fingerprint) >= PRIOR_APPROVALS_TO_AUTO) {
-      guard.ledger.grant(fingerprint, scope, 'approval')
+    if (guard.ledger.countApproval(request.fingerprint) >= PRIOR_APPROVALS_TO_AUTO) {
+      guard.ledger.grant(request.fingerprint, scope, 'approval')
+      guard.capabilities.grant(request.tool, request.capability, scope, 'approval')
     }
 
     return outcome
