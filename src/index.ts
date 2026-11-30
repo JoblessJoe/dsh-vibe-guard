@@ -71,6 +71,7 @@ export class VibeGuardService extends Service {
 }
 
 export const name = 'dsh-vibe-guard'
+export const inject = ['tools', 'connection']
 
 export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE)
@@ -98,10 +99,11 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
   // 3. Web routes — the /api channel is the only way the client half can read the
   //    host's state. A tui profile still gets the agent tools. The tier route must
   //    move the two real knobs through the service, not just the class table.
-  if (ctx.connection?.fetch?.register) {
+  const connection = ctx.get('connection') as any
+  if (connection?.fetch?.register) {
     for (const route of buildRoutes(core, (sessionId, tier) => service.apply(sessionId, tier))) {
       ctx.effect(
-        () => ctx.connection.fetch.register({
+        () => connection.fetch.register({
           path: route.path,
           methods: route.methods,
           requestBody: 'buffered',
