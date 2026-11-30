@@ -74,6 +74,27 @@ test('BUG-5: relative redirect and in-place edits are writes, not read-only', ()
   assert.equal(inPlaceOutside.call.cls, 'outside-workspace')
 })
 
+// --- BUG-28: standard sinks and descriptor dupes are not file writes -------
+test('BUG-28: a read-only command with 2>/dev/null stays read-only', () => {
+  const h = harness()
+
+  const grep = decide(h, 'bash', { command: 'grep -rn x src 2>/dev/null' })
+  assert.equal(grep.call.cls, 'read-only', 'the null device is not a write target')
+  assert.equal(grep.resolution.mode, 'auto')
+  assert.ok(!grep.call.paths.some(p => p.endsWith('/dev/null') || p.includes('2>')), 'no null-device target recorded as a write path')
+
+  const dup = decide(h, 'bash', { command: 'ls -1 > /dev/null 2>&1' })
+  assert.equal(dup.call.cls, 'read-only', '>&1 duplicates a descriptor, it does not open a file')
+
+  // A real redirect is still a write, sink or no sink.
+  const real = decide(h, 'bash', { command: 'grep -rn x src > hits.txt' })
+  assert.equal(real.call.cls, 'workspace-write')
+
+  // A file actually named null inside the workspace is a write, not a sink.
+  const fake = decide(h, 'bash', { command: 'cat x > null' })
+  assert.equal(fake.call.cls, 'workspace-write')
+})
+
 // --- BUG-6: secrets prefixes are anchored at the home root -----------------
 test('BUG-6: a project .claude rulesheet is not a secrets path', () => {
   const h = harness()

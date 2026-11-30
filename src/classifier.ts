@@ -123,11 +123,33 @@ function words(part: string): string[] {
   return out
 }
 
-/** Redirect targets (`> path`, `>> path`) are write targets, relative or absolute. */
+/**
+ * Standard sinks and descriptor dupes are not file writes. `grep x 2>/dev/null`
+ * and `cmd > /dev/null 2>&1` must stay read-only: the sink is the kernel's null
+ * device, not a path the agent writes to, and `>&1` duplicates a descriptor
+ * rather than opening anything (BUG-28).
+ */
+const STANDARD_SINKS = new Set([
+  '/dev/null', '/dev/stdin', '/dev/stdout', '/dev/stderr', '/dev/tty',
+  '/dev/fd/0', '/dev/fd/1', '/dev/fd/2',
+])
+
+function isStandardSink(target: string): boolean {
+  if (/^&\d+$/.test(target)) return true // `>&1`, `2>&1`
+  const t = target.startsWith('file:') ? target.slice(5) : target
+  return STANDARD_SINKS.has(t)
+}
+
+/** A shell redirect token (`2>/dev/null`, `>out.txt`, `>&1`), not a command argument. */
+function isRedirectToken(word: string): boolean {
+  return /^[0-9]*(?:[<>]|&[0-9]+$)/.test(word)
+}
+
+/** Redirect targets (`2>/dev/null`, `> path`, `>> path`) are write targets, relative or absolute. */
 function redirectTargets(part: string): string[] {
-  return [...part.matchAll(/(?:^|[\s;])>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
+  return [...part.matchAll(/(?:^|[\s;])[0-9]*>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
     .map((m) => m[2] ?? m[3] ?? m[4])
-    .filter((t) => t !== undefined && t !== '')
+    .filter((t) => t !== undefined && t !== '' && !isStandardSink(t))
 }
 
 /**
@@ -244,6 +266,8 @@ export function classify(
     // a sandbox escape actually happens.
     for (const raw of [...argv.slice(1), ...targets]) {
       if (raw.startsWith('-')) continue
+      if (isRedirectToken(raw)) continue // already handled as a redirect target, not a file argument
+      if (isStandardSink(raw)) continue // `> /dev/null` splits into two words in words()
       const p = resolvePath(resolveRelative(raw, workspaceRoot), home)
       // A secrets filename is a secrets path wherever it lives, including relative
       // to the workspace — `cat .env` must not read-only-pass.
