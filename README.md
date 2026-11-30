@@ -127,12 +127,13 @@ Each tool declares `read` / `write:<path>` / `net:<domains>` / `exec` at registr
 Grants are per-session, shown in the UI, and every decision is logged to the audit.
 
 ### Frontend
-- The bare `/permission` invocation is decorated (`ctx.commandUi.decorate`) to open
-  Vibe Guard's picker: the three outcomes plus current trust state. The host command's
-  slash-menu row, argument form, and lifecycle logging are untouched — typed
-  `/permission <preset>` still works.
-- Right-sidebar **Vibe Guard** tab: trust ledger, active grants with expiry, secrets
-  deny-list, domain allowlist, decision log, and revoke buttons.
+- Right-sidebar **Vibe Guard** tab — the only frontend seat: tier buttons (auto / ask /
+  deny) that move the real knobs (`setSandboxMode` + `setApprovalPolicy`) through the
+  host route, plus trust ledger, active grants with expiry, secrets deny-list, domain
+  allowlist, decision log, and revoke buttons.
+- The host `/permission` command is **not** decorated: dsh 0.2.2 already decorates it
+  (`ui-permission-presets`), and a second decoration throws and stopped dsh-web from
+  booting. `/permission <preset>` keeps working as the host implements it.
 
 ---
 

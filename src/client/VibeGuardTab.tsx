@@ -5,10 +5,10 @@ import type { ReactNode, CSSProperties } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import type { Grant, LedgerEntry, VibeGuardState, VibeGuardView } from './face.ts'
+import type { Grant, LedgerEntry, Tier, VibeGuardState, VibeGuardView } from './face.ts'
 import { NS } from './locales.ts'
 
-/** Injected face for the tab body: the session store plus the revoke action. */
+/** Injected face for the tab body: the session store plus the two host actions. */
 export interface VibeGuardTabInjected {
   hooks: {
     /** Per-session view store, refreshed by the plugin's store. */
@@ -16,6 +16,8 @@ export interface VibeGuardTabInjected {
   }
   /** Revoke one grant through the host (the ledger itself is append-only). */
   revoke: (fingerprint: string) => Promise<boolean>
+  /** Move this Session's tier through the host, which moves the real knobs. */
+  setTier: (tier: Tier) => Promise<boolean>
 }
 
 export type VibeGuardTabProps =
@@ -63,13 +65,14 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 /**
  * Render one Session's Vibe Guard page.
- * @param props - the session store, the revoke action and localized copy.
- * @returns the trust-state header and the five sections.
+ * @param props - the session store, the host actions and localized copy.
+ * @returns the tier switch, the class counts and the five sections.
  */
-export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): ReactNode {
+export function VibeGuardTab({ useVibeGuard, revoke, setTier, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
+  const [tierFailed, setTierFailed] = useState(false)
 
   if (state.error !== null) return <p style={S.muted}>{state.error}</p>
   if (view === null) return <p style={S.muted}>{t('loading')}</p>
@@ -84,11 +87,27 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
   return (
     <div style={S.page}>
       <div style={S.head}>
-        <span style={S.tier}>{view.mode}</span>
+        <div style={S.tierRow}>
+          {TIER_ORDER.map(tier => (
+            <button
+              type="button"
+              key={tier}
+              style={view.mode === tier ? S.tierActive : S.tierBtn}
+              aria-pressed={view.mode === tier}
+              onClick={async () => {
+                setTierFailed(false)
+                if (!(await setTier(tier))) setTierFailed(true)
+              }}
+            >
+              {t(`tier.${tier}`)}
+            </button>
+          ))}
+        </div>
         <span style={S.meta}>
           {TIER_ORDER.map(k => `${counts[k] ?? 0} ${k}`).join(' · ')}
         </span>
       </div>
+      {tierFailed ? <p style={S.errText}>{t('tier.failed')}</p> : null}
 
       <Section title={t('section.ledger')} hint={t('ledger.appendOnly')}>
         <p style={S.meta}>
@@ -161,10 +180,17 @@ export function VibeGuardTitle({ t }: PropsRuntime<'sidebar.right.pane.tab.title
 
 const S: Record<string, CSSProperties> = {
   page: { display: 'flex', flexDirection: 'column', gap: 12, padding: 12 },
-  head: { display: 'flex', alignItems: 'center', gap: 10 },
-  tier: {
-    fontSize: 13, fontWeight: 600, padding: '4px 10px', borderRadius: 8,
+  head: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  tierRow: { display: 'flex', gap: 6 },
+  tierBtn: {
+    fontSize: 12, fontWeight: 600, padding: '4px 10px', borderRadius: 8, cursor: 'pointer',
     border: '1px solid var(--color-border, #444)', background: 'var(--color-surface, #1e1e1e)',
+    color: 'var(--color-text, inherit)',
+  },
+  tierActive: {
+    fontSize: 12, fontWeight: 600, padding: '4px 10px', borderRadius: 8, cursor: 'pointer',
+    border: '1px solid var(--color-accent, #7c3aed)', background: 'var(--color-accent-soft, rgba(124,58,237,0.15))',
+    color: 'var(--color-accent, #7c3aed)',
   },
   title: { fontSize: 13, fontWeight: 600 },
   h2: { fontSize: 13, fontWeight: 600, margin: 0 },

@@ -1,4 +1,4 @@
-/** Copy for the Vibe Guard tab and the /permission picker. */
+/** Copy for the Vibe Guard tab — the only frontend seat. */
 
 export const NS = 'vibeGuard'
 
@@ -7,11 +7,7 @@ export const en: Record<string, string> = {
   'tier.auto': 'auto',
   'tier.ask': 'ask',
   'tier.deny': 'deny',
-  'tier.current': 'current',
-  'picker.group.tier': 'Outcome tier',
-  'picker.group.session': 'Session state',
-  'picker.state': 'Trust state',
-  'picker.readonly': 'The host exposes no knob for this Session — the picker is read-only.',
+  'tier.failed': 'The tier could not be changed for this Session.',
   'section.ledger': 'Trust ledger',
   'section.grants': 'Active grants',
   'section.denyList': 'Secrets deny-list',
@@ -33,8 +29,6 @@ export const en: Record<string, string> = {
   'empty.allowlist': 'No domains allowed.',
   'loading': 'Reading the host view…',
   'error': 'The host view is not available for this Session.',
-  'classes.count': 'classes',
-  'session.current': 'current tier',
 }
 
 export const de: Record<string, string> = {
@@ -42,11 +36,7 @@ export const de: Record<string, string> = {
   'tier.auto': 'auto',
   'tier.ask': 'ask',
   'tier.deny': 'deny',
-  'tier.current': 'aktuell',
-  'picker.group.tier': 'Entscheidungsebene',
-  'picker.group.session': 'Session-Status',
-  'picker.state': 'Trust-Status',
-  'picker.readonly': 'Der Host stellt keinen Schalter bereit — der Picker ist schreibgeschützt.',
+  'tier.failed': 'Die Ebene konnte für diese Session nicht geändert werden.',
   'section.ledger': 'Trust-Ledger',
   'section.grants': 'Aktive Grants',
   'section.denyList': 'Secrets-Deny-Liste',
