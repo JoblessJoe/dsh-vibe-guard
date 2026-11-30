@@ -1,0 +1,88 @@
+{
+  "name": "dsh-vibe-guard",
+  "version": "0.1.0",
+  "description": "The middle permission tier between workspace-write and danger-full-access for DeepSeek Harness: a deterministic command classifier (vibe-check) on the tools pipeline, a hard secrets deny tier no allow rule can override, default-deny network gating with a per-session domain allowlist, per-tool capability declarations with per-session grants, and an append-only user-sourced trust ledger where 'always allow' is scoped to the exact parsed command, not a glob.",
+  "icon": "./icon.svg",
+  "homepage": "https://joblessjoe.com/dsh-vibe-guard",
+  "author": "Johannes Tebbert <info@joblessjoe.com> (https://joblessjoe.com)",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.2.0-rc.1"
+    }
+  },
+  "dshhub": {
+    "schemaVersion": 1,
+    "displayName": "Vibe Guard",
+    "summary": "The middle permission tier between workspace-write and danger-full-access: command classifier, hard secrets deny tier, default-deny network gating, capability grants, and an agent-unwritable trust ledger.",
+    "categories": [
+      "Security",
+      "Web UI"
+    ],
+    "surfaces": [
+      "host",
+      "web"
+    ],
+    "compatibility": {
+      "dsh": ">=0.2.0-rc.1",
+      "node": ">=20"
+    },
+    "permissions": {}
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "icon.svg"
+  ],
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "client-plugin",
+    "permissions",
+    "sandbox",
+    "approval",
+    "security",
+    "policy",
+    "network-egress",
+    "capability",
+    "dsh插件"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "validate": "node scripts/validate-registration.mjs",
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
