@@ -221,3 +221,15 @@ test('normalizeHost still normalizes URL hosts', () => {
   assert.equal(normalizeHost('API.EXAMPLE.COM:443'), 'api.example.com')
   assert.equal(normalizeHost('pi'), 'pi')
 })
+
+// --- BUG-17: git config writes ~/.gitconfig, it is not read-only -----------
+test('BUG-17: git config writes — global config is outside the workspace', () => {
+  const h = harness()
+  const local = decide(h, 'bash', { command: 'git config user.email jo@example.com' })
+  assert.notEqual(local.call.cls, 'read-only', 'git config writes .git/config')
+  assert.equal(local.call.cls, 'workspace-write', 'a repo-local config write is a workspace write')
+
+  const global = decide(h, 'bash', { command: 'git config --global user.email jo@example.com' })
+  assert.equal(global.call.cls, 'outside-workspace', '~/.gitconfig is outside the workspace')
+  assert.equal(global.resolution.mode, 'ask')
+})

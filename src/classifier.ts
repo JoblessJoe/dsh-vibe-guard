@@ -90,7 +90,7 @@ const NETWORK = new Set([
 const INTERPRETERS = new Set(['node', 'python', 'python3', 'deno', 'bun', 'sh', 'bash', 'zsh', 'perl', 'ruby'])
 
 /** Read-only git subcommands. */
-const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'remote', 'config'])
+const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'remote'])
 /** Git subcommands that destroy local state. */
 const GIT_DESTRUCTIVE = new Set(['reset', 'clean', 'rebase', 'gc', 'filter-branch'])
 
@@ -223,6 +223,7 @@ export function classify(
       const sub = argv[1] ?? ''
       if (GIT_DESTRUCTIVE.has(sub) || argv.includes('--hard') || argv.includes('-fd')) cls = stricter(cls, 'destructive')
       else if (sub === 'push' || sub === 'fetch' || sub === 'pull' || sub === 'clone') cls = stricter(cls, 'network')
+      else if (sub === 'config' && (argv.includes('--global') || argv.includes('--system'))) cls = stricter(cls, 'outside-workspace')
       else if (!GIT_READ.has(sub)) cls = stricter(cls, 'workspace-write')
     } else if (DESTRUCTIVE.has(cmd)) {
       cls = stricter(cls, 'destructive')
