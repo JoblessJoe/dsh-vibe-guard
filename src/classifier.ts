@@ -105,6 +105,12 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
   return { parts, opaque: false }
 }
 
+/** Resolve a relative argument against the workspace root. */
+function resolveRelative(raw: string, workspaceRoot: string): string {
+  if (raw.startsWith('/') || raw.startsWith('~')) return raw
+  return `${workspaceRoot}/${raw}`
+}
+
 /** Shell-ish word split that respects single and double quotes. */
 function words(part: string): string[] {
   const out: string[] = []
@@ -194,10 +200,19 @@ export function classify(
     }
 
     for (const raw of [...argv.slice(1), ...targets]) {
+      if (raw.startsWith('-')) continue
+      // A secrets filename is a secrets path wherever it lives, including relative
+      // to the workspace — `cat .env` must not read-only-pass.
+      const base = raw.split('/').pop() ?? ''
+      if (SECRET_PATTERNS.some((re) => re.test(base))) {
+        cls = 'secrets'
+        paths.push(resolveRelative(raw, workspaceRoot))
+        continue
+      }
       if (!raw.startsWith('/') && !raw.startsWith('~')) continue
       const p = resolvePath(raw)
       paths.push(p)
-      if (classifyPath(p, workspaceRoot) === 'secrets') cls = 'secrets'
+      if (isSecretPath(p)) cls = 'secrets'
       else if (classifyPath(p, workspaceRoot) === 'outside-workspace') cls = stricter(cls, 'outside-workspace')
     }
     for (const h of hostsIn(part)) {
