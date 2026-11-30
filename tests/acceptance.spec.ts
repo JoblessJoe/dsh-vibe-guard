@@ -180,11 +180,11 @@ test('unknown command falls back to ask', () => {
 // --- ledger is agent-unwritable ----------------------------------------
 test('ledger only accepts user-sourced evidence', () => {
   const h = harness()
-  const entry = { id: 'x', at: Date.now(), tool: 'bash', command: 'rm -rf build/', outcome: 'auto', reason: 'r', provenance: 'class-default' }
+  const entry = { id: 'x', at: Date.now(), tool: 'bash', command: 'rm -rf build/', fingerprint: 'bash:rm -rf build/', outcome: 'auto', reason: 'r', provenance: 'class-default' }
   h.ledger.append(entry, 'prior-approvals')
   assert.equal(h.ledger.size, 0, 'prior-approvals below the threshold cannot append authority')
 
-  for (let i = 0; i < PRIOR_APPROVALS_TO_AUTO; i++) h.ledger.countApproval(entry.command)
+  for (let i = 0; i < PRIOR_APPROVALS_TO_AUTO; i++) h.ledger.countApproval(entry.fingerprint)
   h.ledger.append(entry, 'prior-approvals')
   assert.equal(h.ledger.size, 1, 'N identical prior approvals is the only downgrade path')
 })

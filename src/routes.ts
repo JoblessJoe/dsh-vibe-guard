@@ -11,6 +11,7 @@
  */
 
 import type { VibeGuard } from './guard.ts'
+import type { Tier } from './tier.ts'
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -24,7 +25,17 @@ export interface Route {
   handle: (request: Request) => Promise<Response>
 }
 
-export function buildRoutes(guard: VibeGuard): Route[] {
+/**
+ * @param guard - the policy core.
+ * @param applyTier - moves the TWO REAL KNOBS for a session
+ *   (`setSandboxMode` + `setApprovalPolicy`). Without it the route would only
+ *   change plugin state, which is exactly the bug this fixes: a tier pick in the
+ *   picker must change what the session actually does, not just what the tab shows.
+ */
+export function buildRoutes(
+  guard: VibeGuard,
+  applyTier: (sessionId: string, tier: Tier) => void = () => {},
+): Route[] {
   return [
     {
       path: '/api/dsh-vibe-guard/state',
@@ -63,7 +74,10 @@ export function buildRoutes(guard: VibeGuard): Route[] {
         const body = await request.json().catch(() => ({})) as { session?: string; tier?: string }
         const tier = String(body.tier ?? '')
         if (tier !== 'auto' && tier !== 'ask' && tier !== 'deny') return json({ ok: false, code: 'invalidTier' }, 400)
-        // The deny tier is never lifted by a tier change: tableForTier keeps secrets = deny.
+        const session = String(body.session ?? 'current')
+        // The deny tier is never lifted by a tier change: applyTier keeps secrets = deny.
+        // And the tier must move the session's real knobs, not just the class table.
+        applyTier(session, tier)
         const view = guard.applyTier(tier)
         return json({ ok: true, mode: view.mode, classes: view.classes })
       },

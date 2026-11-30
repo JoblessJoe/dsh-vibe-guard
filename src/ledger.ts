@@ -17,6 +17,8 @@ export interface LedgerEntry {
   at: number
   tool: string
   command: string
+  /** Normalized command AST + resolved target — the key the N-approvals rule counts on. */
+  fingerprint: string
   outcome: Outcome
   reason: string
   provenance: Provenance
@@ -38,6 +40,9 @@ export const PRIOR_APPROVALS_TO_AUTO = 3
 /** Grant lifetime for a user-confirmed "always allow". */
 export const GRANT_TTL_MS = 24 * 60 * 60 * 1000
 
+/** Hard cap so a long-lived `dsh web` process cannot grow without bound. */
+export const MAX_LEDGER_ENTRIES = 1000
+
 export class TrustLedger {
   private entries: LedgerEntry[] = []
   private grants = new Map<string, Grant>()
@@ -47,13 +52,19 @@ export class TrustLedger {
   append(entry: LedgerEntry, source: Provenance): void {
     if (source === 'class-default' || source === 'deny-tier') {
       // A decision is recorded, but a recorded decision is not authority.
-      this.entries.push(entry)
+      this.push(entry)
       return
     }
-    if (source === 'prior-approvals' && (this.approvals.get(entry.command) ?? 0) < PRIOR_APPROVALS_TO_AUTO) {
+    if (source === 'prior-approvals' && (this.approvals.get(entry.fingerprint) ?? 0) < PRIOR_APPROVALS_TO_AUTO) {
       return
     }
+    this.push(entry)
+  }
+
+  /** Trimming keeps the newest entries; the ledger is append-only, never edited. */
+  private push(entry: LedgerEntry): void {
     this.entries.push(entry)
+    if (this.entries.length > MAX_LEDGER_ENTRIES) this.entries.splice(0, this.entries.length - MAX_LEDGER_ENTRIES)
   }
 
   /** Record a user-sourced grant for the exact parsed command. */

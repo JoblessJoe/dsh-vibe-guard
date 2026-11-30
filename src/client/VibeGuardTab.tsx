@@ -15,7 +15,7 @@ export interface VibeGuardTabInjected {
     vibeGuard: { subscribe: (l: () => void) => () => void; getSnapshot: () => VibeGuardState }
   }
   /** Revoke one grant through the host (the ledger itself is append-only). */
-  revoke: (fingerprint: string) => boolean
+  revoke: (fingerprint: string) => Promise<boolean>
 }
 
 export type VibeGuardTabProps =
@@ -78,7 +78,7 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
   for (const tier of TIER_ORDER) counts[tier] = 0
   for (const tier of Object.values(view.classes)) counts[tier] = (counts[tier] ?? 0) + 1
 
-  const decisions = view.ledger.filter(e => e.outcome !== 'auto')
+  const decisions = view.decisions
   const live = view.grants.filter(g => g.expiresAt === null || g.expiresAt > Date.now())
 
   return (
@@ -113,7 +113,7 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
                 <span style={S.meta}>
                   {expiryOf(g, t)} · {g.source === 'user' ? t('grant.source.user') : t('grant.source.approval')}
                 </span>
-                <button type="button" style={S.dangerBtn} onClick={() => { if (!revoke(g.fingerprint)) setFailed(v => new Set([...v, g.fingerprint])) }}>
+                <button type="button" style={S.dangerBtn} onClick={async () => { if (!(await revoke(g.fingerprint))) setFailed(v => new Set([...v, g.fingerprint])) }}>
                   {t('revoke')}
                 </button>
                 {failed.has(g.fingerprint) ? <span style={S.errText}>{t('revoke.failed')}</span> : null}

@@ -9,7 +9,7 @@
 
 import { normalizeHost, type EffectClass } from './classifier.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
-import type { CapabilityRegistry } from './capabilities.ts'
+import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'
 import { NetworkGate, suggestedAlternative } from './network.ts'
 
 export type Mode = 'auto' | 'ask' | 'deny'
@@ -42,6 +42,8 @@ export interface PolicyInput {
   host: string | null
   tool: string
   command: string
+  /** The capability THIS call needs, so a grant is checked against what was granted. */
+  capability?: Capability
 }
 
 export class Policy {
@@ -88,7 +90,10 @@ export class Policy {
       return { mode: 'auto', reason, provenance: grant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
-    const capGrant = this.capabilities.granted(input.tool, { kind: 'read', target: null }, input.scope)
+    // 4. Capability grant, checked against the capability THIS call needs — a
+    // tool-wide `read` grant must not auto-allow a destructive call.
+    const needed = input.capability ?? capabilityFor(input.cls, input.host ?? null)
+    const capGrant = this.capabilities.granted(input.tool, needed, input.scope)
     if (capGrant !== undefined) {
       const reason = `auto: capability grant ${capGrant.capability.kind} for tool "${input.tool}" (granted ${new Date(capGrant.grantedAt).toISOString()}).`
       return { mode: 'auto', reason, provenance: capGrant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }

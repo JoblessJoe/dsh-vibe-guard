@@ -17,11 +17,35 @@ export interface LedgerEntry {
   at: number
   tool: string
   command: string
+  /** Normalized command AST + resolved target — what a grant is keyed on. */
+  fingerprint: string
   outcome: Tier | 'approved' | 'rejected'
   /** Why this decision was made. */
   reason: string
   /** Where the rule came from: settings, user grant, deny-list, approval. */
   provenance: string
+}
+
+/** One classifier decision, including the auto-passes the ledger does not show. */
+export interface DecisionEntry extends LedgerEntry {
+  session: string
+  cls: string
+}
+
+export interface CapabilityGrant {
+  tool: string
+  capability: { kind: string; target: string | null }
+  scope: string
+  grantedAt: number
+  expiresAt: number | null
+  source: 'user' | 'approval'
+}
+
+export interface PendingRequest {
+  tool: string
+  capability: { kind: string; target: string | null }
+  scope: string
+  at: number
 }
 
 export interface Grant {
@@ -44,10 +68,14 @@ export interface VibeGuardView {
   mode: Tier
   /** Class table: class name -> outcome. */
   classes: Record<string, Tier>
+  /** Secrets deny tier as paths. */
   denyList: string[]
   networkAllowlist: NetworkAllow[]
   grants: Grant[]
+  capabilityGrants: CapabilityGrant[]
+  pending: PendingRequest[]
   ledger: LedgerEntry[]
+  decisions: DecisionEntry[]
   revoke(fingerprint: string): boolean
 }
 

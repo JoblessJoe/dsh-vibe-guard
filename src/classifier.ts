@@ -9,6 +9,9 @@
  * @module dsh-vibe-guard/classifier
  */
 
+import { lstatSync, realpathSync } from 'node:fs'
+import { resolve as pathResolve } from 'node:path'
+
 export type EffectClass =
   | 'read-only'
   | 'workspace-write'
@@ -105,10 +108,10 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
   return { parts, opaque: false }
 }
 
-/** Resolve a relative argument against the workspace root. */
+/** Resolve a relative argument against the workspace root, normalizing `..` segments. */
 function resolveRelative(raw: string, workspaceRoot: string): string {
   if (raw.startsWith('/') || raw.startsWith('~')) return raw
-  return `${workspaceRoot}/${raw}`
+  return pathResolve(workspaceRoot, raw)
 }
 
 /** Shell-ish word split that respects single and double quotes. */
@@ -120,16 +123,46 @@ function words(part: string): string[] {
   return out
 }
 
-/** Redirect targets (`> path`, `>> path`) are write targets. */
+/** Redirect targets (`> path`, `>> path`) are write targets, relative or absolute. */
 function redirectTargets(part: string): string[] {
-  return [...part.matchAll(/(?:^|[\s;])>{1,2}\s*(\/[^\s;]+|~\/[^\s;]+)/g)].map((m) => m[1])
+  return [...part.matchAll(/(?:^|[\s;])>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
+    .map((m) => m[2] ?? m[3] ?? m[4])
+    .filter((t) => t !== undefined && t !== '')
 }
 
-/** Hosts named in URLs or as bare host arguments. */
+/**
+ * In-place writers: `sed -i`, `awk -i inplace`, `perl -i` rewrite the file they
+ * "read", so a part containing them is a write, not a read.
+ */
+function inPlaceWrite(part: string): boolean {
+  const argv = words(part)
+  if (!['sed', 'awk', 'perl', 'ruby'].includes(argv[0] ?? '')) return false
+  return argv.some((a) => a === '-i' || a === '--in-place' || a.startsWith('-i:') || a === '-i inplace')
+}
+
+/**
+ * Hosts named in URLs or as bare host arguments. Bare hosts (a Tailscale name,
+ * `pi`, `backupjo`) have no TLD, so they must be captured too — otherwise a
+ * grant for `ssh pi` can never be keyed on a host and the network tier is
+ * skipped entirely.
+ */
 function hostsIn(part: string): string[] {
   const out: string[] = []
   for (const m of part.matchAll(/https?:\/\/([^/\s:?#]+)/g)) out.push(normalizeHost(m[1]))
-  for (const m of part.matchAll(/\b(?:ssh|scp|sftp|nc|ping)\s+(?:\S+\s+)?([a-z0-9.-]+\.[a-z]{2,})\b/gi)) out.push(normalizeHost(m[1]))
+  const argv = words(part)
+  const cmd = argv[0] ?? ''
+  if (['ssh', 'scp', 'sftp', 'nc', 'ncat', 'ping', 'dig', 'nslookup', 'mosh'].includes(cmd)) {
+    for (const a of argv.slice(1)) {
+      if (a.startsWith('-')) continue
+      // `-p 2222`, `-i key`, `user@host`, `[host]`, `host:path`
+      const host = a.replace(/^[\[\]]+$/, '').split('@').pop()?.split(':')[0]?.split('/')[0]
+      if (host === undefined || /^\d+$/.test(host)) continue // a port, not a host
+      if (/^[a-z0-9][a-z0-9._-]*$/i.test(host) && host !== 'localhost') {
+        out.push(normalizeHost(host))
+        break
+      }
+    }
+  }
   return [...new Set(out)]
 }
 
@@ -150,14 +183,15 @@ export function classify(
   tool: string,
   args: unknown,
   workspaceRoot: string,
-  resolvePath: (p: string) => string,
+  resolvePath: (p: string, home?: string) => string,
 ): ClassifiedCall {
   const a = (args ?? {}) as Record<string, unknown>
   const command = typeof a.command === 'string' ? a.command : ''
   const directPath = typeof a.file_path === 'string' ? a.file_path : ''
+  const home = process.env.HOME ?? ''
 
   if (!command && directPath) {
-    const p = resolvePath(directPath)
+    const p = resolvePath(directPath, home)
     const cls = classifyPath(p, workspaceRoot)
     return {
       tool,
@@ -181,6 +215,10 @@ export function classify(
     const cmd = argv[0] ?? ''
     const targets = [...redirectTargets(part)]
 
+    // A redirect is a write regardless of which command produced it — `echo hi >
+    // out.txt` writes out.txt even though echo itself is read-only.
+    if (targets.length > 0) cls = stricter(cls, 'workspace-write')
+
     if (cmd === 'git') {
       const sub = argv[1] ?? ''
       if (GIT_DESTRUCTIVE.has(sub) || argv.includes('--hard') || argv.includes('-fd')) cls = stricter(cls, 'destructive')
@@ -192,28 +230,31 @@ export function classify(
       cls = stricter(cls, 'exec')
     } else if (NETWORK.has(cmd)) {
       cls = stricter(cls, 'network')
-    } else if (WRITE_COMMANDS.has(cmd)) {
+    } else if (WRITE_COMMANDS.has(cmd) || inPlaceWrite(part)) {
       cls = stricter(cls, 'workspace-write')
     } else if (!READ_ONLY.has(cmd)) {
       // Unknown command: never auto-allow what cannot be parsed.
       cls = stricter(cls, 'exec')
     }
 
+    // Every non-flag argument is a potential target. Resolve it against the
+    // workspace root before classifying — `cp x ../../etc/y` is not a
+    // workspace write, and skipping relative arguments is the most common way
+    // a sandbox escape actually happens.
     for (const raw of [...argv.slice(1), ...targets]) {
       if (raw.startsWith('-')) continue
+      const p = resolvePath(resolveRelative(raw, workspaceRoot), home)
       // A secrets filename is a secrets path wherever it lives, including relative
       // to the workspace — `cat .env` must not read-only-pass.
       const base = raw.split('/').pop() ?? ''
-      if (SECRET_PATTERNS.some((re) => re.test(base))) {
+      if (matchesSecretName(base)) {
         cls = 'secrets'
-        paths.push(resolveRelative(raw, workspaceRoot))
+        paths.push(p)
         continue
       }
-      if (!raw.startsWith('/') && !raw.startsWith('~')) continue
-      const p = resolvePath(raw)
       paths.push(p)
-      if (isSecretPath(p)) cls = 'secrets'
-      else if (classifyPath(p, workspaceRoot) === 'outside-workspace') cls = stricter(cls, 'outside-workspace')
+      if (isSecretPath(p, home)) cls = 'secrets'
+      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace') cls = stricter(cls, 'outside-workspace')
     }
     for (const h of hostsIn(part)) {
       hosts.push(h)
@@ -221,16 +262,21 @@ export function classify(
     }
   }
 
+  // Fingerprint = normalized AST + resolved targets (PLAN §4.5). Without the
+  // resolved target, a grant for `cp a b` carries over when `b` resolves
+  // somewhere else.
   const fingerprint = opaque
     ? `${tool}:opaque:${command.trim()}`
-    : `${tool}:${parts.map((p) => words(p).join(' ')).sort().join(' ; ')}`
+    : `${tool}:${parts.map((p) => words(p).join(' ')).sort().join(' ; ')}` +
+      (paths.length > 0 ? ` @ ${[...new Set(paths)].sort().join(', ')}` : '') +
+      (hosts.length > 0 ? ` -> ${[...new Set(hosts)].sort().join(', ')}` : '')
 
   return { tool, cls, fingerprint, parts, paths, hosts, opaque, summary: command.trim() || tool }
 }
 
 /** Class one resolved path against the workspace root. */
-export function classifyPath(path: string, workspaceRoot: string): EffectClass {
-  if (isSecretPath(path)) return 'secrets'
+export function classifyPath(path: string, workspaceRoot: string, home = process.env.HOME ?? ''): EffectClass {
+  if (isSecretPath(path, home)) return 'secrets'
   return path === workspaceRoot || path.startsWith(workspaceRoot + '/') ? 'workspace-write' : 'outside-workspace'
 }
 
@@ -242,11 +288,15 @@ function stricter(a: EffectClass, b: EffectClass): EffectClass {
 /**
  * Secrets deny tier. Evaluated before any allow rule, ledger entry, or hook.
  * Never upgradable.
+ *
+ * Prefixes are anchored at the home root: `path.includes('/.claude')` denied
+ * every project's `.claude/rules/` file and the memory index, which is not a
+ * secret. A prefix only counts when it is the home-rooted directory.
  */
 export const SECRET_PREFIXES = [
   '/.ssh', '/.gnupg', '/.aws', '/.config/gh', '/.config/gcloud',
   '/.docker/config.json', '/.npmrc', '/.netrc', '/.git-credentials',
-  '/.config/nanokvm.env', '/.claude', '/.dsh/secrets',
+  '/.config/nanokvm.env', '/.dsh/secrets',
   '/Library/Application Support/Google/Chrome',
   '/AppData/Local/Google/Chrome',
   '/.config/google-chrome', '/.mozilla', '/.config/browser',
@@ -255,14 +305,32 @@ export const SECRET_PREFIXES = [
 /** Filename patterns that are secrets wherever they live. */
 export const SECRET_PATTERNS = [
   /\.env(\.|$)/, /\.(key|pem|p12|pfx|crt)$/i, /^id_(rsa|ed25519|ecdsa)/,
-  /credentials$/i, /secrets$/i, /token$/i, /apikey$/i,
+  /credentials/i, /secrets/i, /token/i, /apikey/i, /api[_-]?key/i,
 ]
 
-/** Whether a resolved absolute path belongs to the secrets deny tier. */
-export function isSecretPath(path: string): boolean {
-  for (const prefix of SECRET_PREFIXES) {
-    if (path.includes(prefix)) return true
-  }
-  const base = path.split('/').pop() ?? ''
+/** Whether a bare file name is a secrets filename (`.env`, `token.txt`, `secrets.json`). */
+export function matchesSecretName(base: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(base))
+}
+
+/** Whether a resolved absolute path belongs to the secrets deny tier. */
+export function isSecretPath(path: string, home = process.env.HOME ?? ''): boolean {
+  for (const prefix of SECRET_PREFIXES) {
+    if (home !== '' && (path === home + prefix || path.startsWith(home + prefix + '/'))) return true
+    // A root-level home (e.g. /root/.ssh) when the home is not the one passed in.
+    if (path === prefix || path.startsWith(prefix + '/')) return true
+  }
+  return matchesSecretName(path.split('/').pop() ?? '')
+}
+
+/** Resolve a path, rejecting a symlinked target, matching how sandbox-policy does it. */
+export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
+  const expanded = p.startsWith('~') ? (home + p.slice(1)) : p
+  const abs = expanded.startsWith('/') ? expanded : `/${expanded}`
+  try {
+    if (lstatSync(abs).isSymbolicLink()) return realpathSync(abs)
+  } catch {
+    /* not present yet — resolve textually, which is what the deny check needs */
+  }
+  return abs
 }
