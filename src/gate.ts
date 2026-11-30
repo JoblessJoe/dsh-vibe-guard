@@ -14,13 +14,9 @@
 
 import { lstatSync, realpathSync } from 'node:fs'
 import { classify } from './classifier.ts'
+import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
-import type { VibeGuardService } from './index.ts'
-
-/** Tools whose arguments carry a command string. */
-export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
-/** Tools whose arguments carry a target path. */
-export const PATH_TOOLS = new Set(['write', 'edit', 'read'])
+import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 
 export interface GateExec {
   name: string
@@ -51,7 +47,7 @@ export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
  * Build the listener. `next()` is the pipeline's terminal default, which allows.
  * The pipeline itself resolves `ask` through ctx.approval; the gate does not.
  */
-export function createGate(guard: VibeGuardService) {
+export function createGate(guard: VibeGuard) {
   return async function gate(exec: GateExec, next: () => Promise<GateDecision>): Promise<GateDecision> {
     if (exec.signal?.aborted) return { kind: 'cancel' }
 
@@ -104,60 +100,59 @@ export function createGate(guard: VibeGuardService) {
     if (resolution.mode === 'auto') return next()
 
     // ask. Record the capability the call needs so the UI can show what is being
-    // asked for, then hand the decision to the pipeline, which resolves it through
-    // ctx.approval and fails closed when no answerer is composed.
+    // asked for, and remember the call so the answerer can map the outcome back to
+    // the exact parsed command and domain. Then hand the decision to the pipeline,
+    // which resolves it through ctx.approval and fails closed without an answerer.
     guard.capabilities.grant(exec.name, capabilityFor(call.cls, call.paths[0] ?? host), scope, 'approval')
+    if (exec.callId !== undefined) {
+      if (host !== null) guard.hostsByCall.set(exec.callId, host)
+      guard.fingerprintsByCall.set(exec.callId, call.fingerprint)
+    }
 
     return { kind: 'ask', reason: resolution.reason, displayReason: resolution.displayReason }
   }
 }
 
 /**
- * Mirror of the pipeline's ask resolution, exposed so the fail-closed behaviour is
- * testable without a cordis runtime. `allowed-once` proceeds; the three non-grants
- * deny with distinct reasons so the model can tell a human "no" from an absent
- * approval channel. A missing approval service denies — the gate never assumes a
- * channel exists.
+ * Answerer observer. The pipeline resolves `ask` through ctx.approval, so the gate
+ * itself cannot see the outcome — but the documented answerer seam is the
+ * `approval/request` waterfall, and a listener there can record what was decided
+ * before delegating to the terminal answerer.
+ *
+ * This is the only path that can append to the trust ledger: the plugin observes a
+ * user-sourced decision, it never creates one.
  */
-export async function resolveAsk(
-  guard: VibeGuardService,
-  exec: GateExec,
-  ask: { kind: 'ask'; reason?: string; displayReason?: Record<string, string> },
-  approval?: { request: (req: unknown) => Promise<string> },
-): Promise<GateDecision> {
-  if (approval === undefined) {
-    return { kind: 'deny', reason: `${ask.reason ?? 'approval required'} (no approval channel available — fail closed)` }
-  }
-  const session = exec.agent?.session
-  const scope = session?.id ?? 'session:anonymous'
-  const outcome = await approval.request({
-    agent: exec.agent,
-    toolName: exec.name,
-    callId: exec.callId,
-    ...ask.reason !== undefined ? { reason: ask.reason } : {},
-    ...ask.displayReason !== undefined ? { displayReason: ask.displayReason } : {},
-    signal: exec.signal,
-  })
+export function createAnswerer(guard: VibeGuard) {
+  return async function answerer(req: any, next: () => Promise<string>): Promise<string> {
+    const outcome = await next()
+    if (outcome !== 'allowed-once') return outcome
 
-  switch (outcome) {
-    case 'allowed-once': {
-      const session = exec.agent?.session
-      const args = (exec.arguments ?? {}) as Record<string, unknown>
-      const call = classify(exec.name, args, session?.header?.cwd ?? process.cwd(), (p) => resolvePath(p))
-      guard.ledger.append({
-        id: exec.callId ?? crypto.randomUUID(),
-        at: Date.now(),
-        tool: exec.name,
-        command: call.summary,
-        outcome: 'approved',
-        reason: ask.reason ?? 'approved',
-        provenance: 'approval-click',
-      }, 'approval-click')
-      if (call.cls === 'network' && call.hosts[0] !== undefined) guard.network.allow(scope, call.hosts[0], 'approval')
-      return { kind: 'allow' }
+    const session = req.agent?.session
+    const scope = session?.id ?? 'session:anonymous'
+    const entry = {
+      id: req.id ?? req.callId ?? crypto.randomUUID(),
+      at: Date.now(),
+      tool: req.toolName,
+      command: req.reason ?? '',
+      outcome: 'approved' as const,
+      reason: req.reason ?? 'approved by the answerer',
+      provenance: 'approval-click' as const,
     }
-    case 'rejected': return { kind: 'deny', reason: `the user rejected tool "${exec.name}"` }
-    case 'cancelled': return { kind: 'cancel' }
-    default: return { kind: 'deny', reason: `no approval channel is available for tool "${exec.name}"` }
+    guard.ledger.append(entry, 'approval-click')
+
+    // A network approval is a domain grant for the session.
+    const host = guard.hostsByCall.get(req.callId)
+    if (host !== undefined) guard.network.allow(scope, host, 'approval')
+
+    // A one-shot approval is NOT a grant: `allowed-once` applies only to that
+    // request. A persistent grant appears only after N identical prior approvals
+    // (or an explicit user action in the UI) — never from the answerer deciding
+    // on its own.
+    const fingerprint = guard.fingerprintsByCall.get(req.callId)
+    if (fingerprint !== undefined && guard.ledger.countApproval(fingerprint) >= PRIOR_APPROVALS_TO_AUTO) {
+      guard.ledger.grant(fingerprint, scope, 'approval')
+    }
+
+    return outcome
   }
 }

@@ -58,7 +58,7 @@ export interface VibeGuardView {
  * 1. `view(sessionId)` — the same view resolved per Session, so the tab can
  *    show the ledger per session/project. Without it the client falls back to
  *    the view `ctx.get('vibeGuard')` returns for the current Session.
- * 2. `apply(tier)` — moves the TWO REAL KNOBS only
+ * 2. `apply(sessionId, tier)` — moves the TWO REAL KNOBS only
  *    (`setSandboxMode(session, 'workspace-write')` +
  *    `setApprovalPolicy(session, 'ask')` on the host). The client cannot call
  *    those host functions itself: `@deepseek-ai/dsh-sandbox-policy` and
@@ -68,10 +68,15 @@ export interface VibeGuardView {
  *
  * Both are optional in this type so a host without them degrades to a read-only
  * tab instead of throwing.
+ *
+ * The host reaches the client through the /api channel, not through a service
+ * read: a client plugin runs in the browser against the module table and cannot
+ * read a host service. So the client fetches `/api/dsh-vibe-guard/state` and
+ * POSTs `/api/dsh-vibe-guard/tier` and `/api/dsh-vibe-guard/revoke`.
  */
 export interface VibeGuardFace extends VibeGuardView {
   view?: (sessionId: SessionId) => VibeGuardView
-  apply?: (tier: Tier) => void
+  apply?: (sessionId: SessionId, tier: Tier) => void
   /** Optional invalidation observable; without it the store refreshes on read. */
   invalidations?: HostObservable<{ count: number }>
 }

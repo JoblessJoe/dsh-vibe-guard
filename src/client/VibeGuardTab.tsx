@@ -1,5 +1,6 @@
 /** Vibe Guard right-sidebar tab body: ledger, grants, deny-list, allowlist, decisions. */
 
+import { useState } from 'react'
 import type { ReactNode, CSSProperties } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -68,6 +69,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
 
   if (state.error !== null) return <p style={S.muted}>{state.error}</p>
   if (view === null) return <p style={S.muted}>{t('loading')}</p>
@@ -111,9 +113,10 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
                 <span style={S.meta}>
                   {expiryOf(g, t)} · {g.source === 'user' ? t('grant.source.user') : t('grant.source.approval')}
                 </span>
-                <button type="button" style={S.dangerBtn} onClick={() => { if (!revoke(g.fingerprint)) window.alert(t('revoke.failed')) }}>
+                <button type="button" style={S.dangerBtn} onClick={() => { if (!revoke(g.fingerprint)) setFailed(v => new Set([...v, g.fingerprint])) }}>
                   {t('revoke')}
                 </button>
+                {failed.has(g.fingerprint) ? <span style={S.errText}>{t('revoke.failed')}</span> : null}
               </li>
             ))}
           </ul>}
@@ -185,4 +188,5 @@ const S: Record<string, CSSProperties> = {
     background: 'transparent', color: '#e5484d', border: '1px solid rgba(229,72,77,0.4)',
     borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 12,
   },
+  errText: { color: '#e5484d', fontSize: 12 },
 }

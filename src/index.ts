@@ -14,6 +14,10 @@
  *   plus an append-only, agent-unwritable trust ledger where "always allow" is
  *   scoped to the exact parsed command, not a glob.
  *
+ * This file is the only one that touches the harness runtime: the policy core
+ * (src/guard.ts) is plain classes so the decision path can be driven against the
+ * real tools pipeline in tests.
+ *
  * @module dsh-vibe-guard
  */
 
@@ -21,102 +25,114 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
-import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
-import { NetworkGate } from './network.ts'
-import { CapabilityRegistry, type Capability } from './capabilities.ts'
-import { Audit, type Decision } from './audit.ts'
-import { createGate, PATH_TOOLS } from './gate.ts'
+import { VibeGuard, capabilitiesForTool, type VibeGuardView } from './guard.ts'
+import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
+import { createGate, createAnswerer } from './gate.ts'
+import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
+import type { Decision, Outcome, Provenance } from './audit.ts'
+import type { Tier } from './client/face.ts'
 
-export interface VibeGuardView {
-  mode: 'auto' | 'ask' | 'deny'
-  classes: Record<string, 'auto' | 'ask' | 'deny'>
-  denyList: string[]
-  networkAllowlist: Array<{ domain: string; grantedAt: number; source: 'user' | 'approval' }>
-  grants: Array<{ fingerprint: string; scope: string; expiresAt: number | null; source: 'user' | 'approval' }>
-  ledger: Array<{ id: string; at: number; tool: string; command: string; outcome: Outcome; reason: string; provenance: string }>
-  revoke(fingerprint: string): boolean
-}
-
-/** Default capability declaration per tool family. */
-function capabilitiesForTool(toolName: string): Capability[] {
-  if (PATH_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'write', target: null }]
-  if (toolName === 'bash' || toolName === 'pwsh' || toolName === 'shell' || toolName === 'terminal') {
-    return [{ kind: 'read', target: null }, { kind: 'exec', target: null }, { kind: 'net', target: null }]
+/** Class table implied by a tier. The secrets deny tier is never lifted. */
+function tableForTier(tier: Tier): ClassTable {
+  const base = { ...DEFAULT_TABLE }
+  if (tier === 'auto') {
+    for (const cls of Object.keys(base)) if (cls !== 'secrets') base[cls as keyof ClassTable] = 'auto'
   }
-  return [{ kind: 'read', target: null }]
+  return base
 }
 
 export class VibeGuardService extends Service {
-  readonly ledger = new TrustLedger()
-  readonly network = new NetworkGate()
-  readonly capabilities = new CapabilityRegistry()
-  readonly audit = new Audit()
-  readonly policy: Policy
+  static inject = ['sessions', 'approval', 'sessionProjections']
 
-  constructor(ctx: Context, table: ClassTable = DEFAULT_TABLE) {
+  readonly core: VibeGuard
+
+  constructor(ctx: Context, table: ClassTable) {
     super(ctx, 'vibeGuard')
-    this.policy = new Policy(this.ledger, this.network, this.capabilities, table)
+    this.core = new VibeGuard(table)
   }
 
   revoke(fingerprint: string): boolean {
-    return this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint)
+    return this.core.revoke(fingerprint)
+  }
+
+  view(sessionId: string): VibeGuardView {
+    return this.core.view(sessionId)
   }
 
   /**
    * Move the two real knobs. Vibe Guard never contributes a named preset: `auto`
    * is reserved for the Auto integration and `custom` cannot be persisted, so the
    * picker legitimately reads `custom` for this combo.
+   *
+   * `deny` is the headless stance — approval policy `never`, so every ask resolves
+   * to a deterministic rejection. `auto` and `ask` both keep `workspace-write` +
+   * `ask`; they differ only in the class table, which is plugin state.
    */
-  apply(session: unknown, tier: 'auto' | 'ask' | 'deny'): void {
-    // `auto` here means "the classifier decides and only asks when it must" — the
-    // knobs themselves stay workspace-write + ask, which is the only pair a plugin
-    // can drive. A tier of `deny` is the headless stance: approval policy `never`,
-    // so every ask resolves to a deterministic rejection.
+  apply(sessionId: string, tier: Tier): void {
+    Object.assign(this.core.policy.table, tableForTier(tier))
+    const sessions = (this.ctx as { sessions?: { get?: (id: string) => unknown } }).sessions
+    const session = sessions?.get?.(sessionId)
+    if (session === undefined) return // plugin state only; no Session to move the knobs on
     setApprovalPolicy(session as never, tier === 'deny' ? 'never' : 'ask')
     setSandboxMode(session as never, 'workspace-write')
-  }
-
-  view(session: string): VibeGuardView {
-    const scope = this.ledger.view(session)
-    return {
-      mode: this.policy.table['exec'] === 'auto' ? 'auto' : 'ask',
-      classes: this.policy.table,
-      denyList: [...this.policy.table.entries()].filter(([, m]) => m === 'deny').map(([c]) => c),
-      networkAllowlist: this.network.view(session),
-      grants: scope.grants,
-      ledger: scope.ledger,
-      revoke: (fingerprint: string) => this.revoke(fingerprint),
-    }
   }
 }
 
 export const name = 'dsh-vibe-guard'
 
 export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
-  const guard = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE)
+  const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE)
+  const core = service.core
 
   // 1. The vibe-check stage.
-  ctx.on('tools/pre-execute', createGate(guard))
+  ctx.on('tools/pre-execute', createGate(core))
+
+  // 2. Answerer observer: the pipeline resolves `ask` through ctx.approval, so this
+  //    is the only seam that can see what was actually decided. It records the
+  //    decision and the domain grant, then delegates to the terminal answerer.
+  ctx.on('approval/request', createAnswerer(core))
 
   // 2. Capability declaration. There is no `tools/register` event — the registry
   //    emits `tools/change` — so declarations are recorded for tools this plugin
   //    registers at registration time, and rebuilt from the tool set on change.
   ctx.on('tools/change', () => {
     for (const schema of ctx.tools.schemas()) {
-      if (typeof schema?.name === 'string' && !guard.capabilities.has(schema.name)) {
-        guard.capabilities.declare(schema.name, capabilitiesForTool(schema.name))
+      if (typeof schema?.name === 'string' && !core.capabilities.has(schema.name)) {
+        core.capabilities.declare(schema.name, capabilitiesForTool(schema.name))
       }
     }
   })
+
+  // 3. Web routes — the /api channel is the only way the client half can read the
+  //    host's state. A tui profile still gets the agent tools.
+  if (ctx.connection?.fetch?.register) {
+    for (const route of buildRoutes(core)) {
+      ctx.effect(
+        () => ctx.connection.fetch.register({
+          path: route.path,
+          methods: route.methods,
+          requestBody: 'buffered',
+          fetch: async (request: Request): Promise<Response> => {
+            try {
+              return await route.handle(request)
+            } catch (error) {
+              return new Response(JSON.stringify({ ok: false, code: 'internalError', error: String(error) }),
+                { status: 500, headers: { 'content-type': 'application/json' } })
+            }
+          },
+        }),
+        `dsh-vibe-guard.route${route.path}`,
+      )
+    }
+  }
 
   // Every tool needs output { schema, render } or register() throws and NO session
   // opens in dsh-web. Validated by scripts/validate-registration.mjs.
   const executes: Record<string, (args: Record<string, unknown>) => unknown> = {
     vibe_guard_status: (args) => {
       const scope = typeof args.session === 'string' ? args.session : 'current'
-      const view = guard.view(scope)
+      const view = core.view(scope)
       return {
         mode: view.mode,
         classes: view.classes,
@@ -124,22 +140,23 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
         networkAllowlist: view.networkAllowlist,
         grants: view.grants,
         ledgerSize: view.ledger.length,
-        decisions: guard.audit.view(scope).slice(-20),
+        decisions: core.audit.view(scope).slice(-20),
       }
     },
     vibe_guard_revoke: (args) => ({
-      revoked: guard.revoke(String(args.fingerprint ?? '')),
+      revoked: core.revoke(String(args.fingerprint ?? '')),
       fingerprint: String(args.fingerprint ?? ''),
     }),
   }
 
   for (const tool of TOOL_DEFINITIONS) {
     ctx.tools.register({ ...tool, execute: executes[tool.name] })
-    guard.capabilities.declare(tool.name, capabilitiesForTool(tool.name))
+    core.capabilities.declare(tool.name, capabilitiesForTool(tool.name))
   }
 
-  return guard
+  return service
 }
 
-export type { EffectClass, Decision, Provenance }
+export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView }
 export { createGate, resolveAsk } from './gate.ts'
+export { VibeGuard } from './guard.ts'

@@ -26,14 +26,14 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import type { Tier, VibeGuardFace, VibeGuardState } from './face.ts'
+import type { Tier, VibeGuardView, VibeGuardState } from './face.ts'
 import { NS, de, en } from './locales.ts'
 import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './VibeGuardTab.tsx'
 
 export const name = 'dsh-vibe-guard-client'
 
 /** Services this client needs from the harness. */
-export const inject = ['slots', 'locale', 'commandUi', 'sessions', 'sidebarRightTabs', 'vibeGuard']
+export const inject = ['slots', 'locale', 'commandUi', 'sessions', 'sidebarRightTabs']
 
 const TAB_ID = 'dsh-vibe-guard'
 const TIERS: readonly Tier[] = ['auto', 'ask', 'deny']
@@ -43,23 +43,42 @@ const stores = new Map<SessionId, SnapshotStore<VibeGuardState>>()
 
 let appCtx: ClientContext | null = null
 
-const faceOf = (): VibeGuardFace | undefined => appCtx?.get('vibeGuard') as VibeGuardFace | undefined
+/**
+ * The host is reached through the /api channel, not a service read: a client
+ * plugin runs in the browser against the module table and cannot read a host
+ * service (same shape as dsh-projects).
+ */
+const api = (p: string) => '/api/dsh-vibe-guard/' + p
 
-/** Resolve the view for one Session (the host face is assumed to carry `view`). */
-function viewOf(sessionId: SessionId): VibeGuardViewLike {
-  const face = faceOf()
-  if (face === undefined) return null
-  return face.view?.(sessionId) ?? face
+async function getJson(path: string): Promise<any> {
+  const res = await fetch(api(path), { headers: { accept: 'application/json' } })
+  return res.json()
 }
 
-type VibeGuardViewLike = VibeGuardFace | null
+async function postJson(path: string, body: unknown): Promise<any> {
+  const res = await fetch(api(path), {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return res.json()
+}
 
-function refresh(sessionId: SessionId, t: TranslateNS<typeof NS>): void {
+/** Resolve the view for one Session through the host route. */
+async function viewOf(sessionId: SessionId): Promise<VibeGuardView | null> {
+  try {
+    const body = await getJson(`state?session=${encodeURIComponent(sessionId)}`)
+    return (body?.view ?? body) as VibeGuardView
+  } catch {
+    return null
+  }
+}
+
+async function refresh(sessionId: SessionId, t: TranslateNS<typeof NS>): Promise<void> {
   const store = stores.get(sessionId)
   if (store === undefined) return
-  const face = faceOf()
-  if (face === undefined) { store.set({ view: null, error: t('error') }); return }
-  store.set({ view: face.view?.(sessionId) ?? face, error: null })
+  const view = await viewOf(sessionId)
+  store.set(view === null ? { view: null, error: t('error') } : { view, error: null })
 }
 
 function storeFor(sessionId: SessionId, t: TranslateNS<typeof NS>): SnapshotStore<VibeGuardState> {
@@ -67,13 +86,13 @@ function storeFor(sessionId: SessionId, t: TranslateNS<typeof NS>): SnapshotStor
   if (store === undefined) {
     store = createSnapshotStore<VibeGuardState>({ view: null, error: null })
     stores.set(sessionId, store)
-    refresh(sessionId, t)
+    void refresh(sessionId, t)
   }
   return store
 }
 
 /** `N classes · <class list> · last reason · provenance` for one outcome. */
-function tierDetail(view: VibeGuardFace, tier: Tier, t: TranslateNS<typeof NS>): string {
+function tierDetail(view: VibeGuardView, tier: Tier, t: TranslateNS<typeof NS>): string {
   const classes = Object.entries(view.classes).filter(([, outcome]) => outcome === tier).map(([name]) => name)
   const parts = [`${classes.length} ${t('classes.count')}`]
   if (classes.length > 0) parts.push(classes.slice(0, 4).join(', '))
@@ -82,12 +101,12 @@ function tierDetail(view: VibeGuardFace, tier: Tier, t: TranslateNS<typeof NS>):
   return parts.join(' · ')
 }
 
-function stateDetail(view: VibeGuardFace, t: TranslateNS<typeof NS>): string {
+function stateDetail(view: VibeGuardView, t: TranslateNS<typeof NS>): string {
   const live = view.grants.filter(g => g.expiresAt === null || g.expiresAt > Date.now()).length
   return `${view.ledger.length} ${t('section.ledger').toLowerCase()} · ${live} ${t('section.grants').toLowerCase()} · ${view.networkAllowlist.length} ${t('section.allowlist').toLowerCase()}`
 }
 
-function optionsOf(view: VibeGuardFace, t: TranslateNS<typeof NS>): SelectOption[] {
+function optionsOf(view: VibeGuardView, t: TranslateNS<typeof NS>): SelectOption[] {
   const tierGroup = { name: 'tier', label: t('picker.group.tier') }
   const stateGroup = { name: 'session', label: t('picker.group.session') }
   const options: SelectOption[] = TIERS.map(tier => ({
@@ -119,12 +138,9 @@ export function apply(ctx: ClientContext): void {
 
   // One invalidation source: every known Session store is republished.
   ctx.effect(() => {
-    const face = faceOf()
-    if (face?.invalidations === undefined) return () => {}
-    return face.invalidations.subscribe(() => {
-      for (const sessionId of stores.keys()) refresh(sessionId, t)
-    })
-  }, 'vibe-guard: store invalidations')
+    for (const sessionId of stores.keys()) void refresh(sessionId, t)
+    return () => {}
+  }, 'vibe-guard: store refresh on mount')
 
   ctx.effect(() => () => { stores.clear() }, 'vibe-guard: store cache')
 
@@ -132,22 +148,21 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => command.decorate({
     name: 'permission',
     // Capability filter: only sessions with a resolvable Vibe Guard view.
-    available: session => viewOf(session.sessionId) !== null,
+    available: (session: any) => stores.get(session.sessionId)?.get().view !== undefined
+      && stores.get(session.sessionId)?.get().view !== null,
     ui: {
       kind: 'popupSelect',
-      options: async (session) => {
-        const view = viewOf(session.sessionId)
+      options: async (session: any) => {
+        const view = await viewOf(session.sessionId)
         if (view === null) throw new Error(t('error'))
         return optionsOf(view, t)
       },
       // The `state` row is informational; only the three outcomes move a knob.
-      onSelect: (option, session) => {
+      onSelect: async (option: any, session: any) => {
         const tier = option.id as Tier
         if (!TIERS.includes(tier)) return
-        const face = faceOf()
-        if (face?.apply === undefined) return
-        face.apply(tier)
-        refresh(session.sessionId, t)
+        await postJson('tier', { session: session.sessionId, tier })
+        await refresh(session.sessionId, t)
       },
     },
   }), 'vibe-guard: /permission decoration')
@@ -163,21 +178,20 @@ export function apply(ctx: ClientContext): void {
 
   const tabInject = (sessionId: SessionId): VibeGuardTabInjected => ({
     hooks: { vibeGuard: storeFor(sessionId, t) },
-    revoke: (fingerprint: string) => {
-      const face = faceOf()
-      const ok = face?.revoke(fingerprint) === true
-      if (ok) refresh(sessionId, t)
-      return ok
+    revoke: async (fingerprint: string) => {
+      const body = await postJson('revoke', { session: sessionId, fingerprint })
+      if (body?.ok === true) await refresh(sessionId, t)
+      return body?.ok === true
     },
   })
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
-    { name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject },
+    { name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject: tabInject },
     VibeGuardTab,
   )), 'vibe-guard: body')
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register(
-    { name: 'sidebar.right.pane.tab.title', key: TAB_ID, locale: NS, inject },
+    { name: 'sidebar.right.pane.tab.title', key: TAB_ID, locale: NS, inject: tabInject },
     VibeGuardTitle,
   )), 'vibe-guard: title')
 }
