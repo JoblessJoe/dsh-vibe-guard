@@ -1,0 +1,207 @@
+# dsh-vibe-guard 🛡️
+
+**The middle permission tier between `workspace-write` and `danger-full-access`** for
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`).
+
+`workspace-write` asks too often. `danger-full-access` asks never. Vibe Guard is the
+tier in between: a **deterministic, zero-token** policy layer that auto-allows what it
+can prove is safe, asks for everything it cannot, and **denies** a fixed secrets tier
+that no allow rule, grant, or hook can override.
+
+*Unofficial project: independently developed and maintained by a community member, not
+an official DeepSeek product.*
+
+---
+
+## Why this exists
+
+dsh has two orthogonal knobs and nothing else:
+
+| Knob | Vocabulary |
+|---|---|
+| sandbox mode | `read-only` / `workspace-write` / `danger-full-access` — **file effects only** |
+| approval policy | `ask` / `never` |
+
+There is no path deny-list, no network capability, no command classification, no
+capability declaration. Vibe Guard supplies exactly those four, layered on
+**`workspace-write` + `ask`** — the only pair a plugin can legitimately drive. It does
+**not** add a named permission preset (`custom` and `auto` are reserved names, and
+`auto` belongs to the Auto integration), and it changes no core code.
+
+---
+
+## Mode table
+
+Outcome precedence is fixed: **deny > trust ledger > class default**.
+
+| Class | Default outcome | Examples |
+|---|---|---|
+| `read-only` | **auto** | `ls`, `cat`, `grep`, `git status/log/diff`, `find`, `jq`, `wc` |
+| `workspace-write` | **auto** | `write`/`edit` inside the session workspace + declared extra roots |
+| `exec` | **ask** | unknown commands, interpreters (`node`, `python`, `sh`) |
+| `outside-workspace` | **ask** | write outside the workspace, `cp`/`mv` targets outside, redirects outside |
+| `network` | **ask** | `curl`, `wget`, `nc`, `ssh`, `pip/npm install`, `git push/fetch/pull` |
+| `destructive` | **ask** | `rm`, `git reset --hard`, `git clean -fd`, `dd`, `mkfs`, `chmod -R`, `sudo` |
+| `secrets` | **deny** | `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, credential files |
+
+Per-class tri-state override (`auto` / `ask` / `deny`) is user-configurable, **but a
+class set to `auto` can never lift the secrets deny tier or a network domain that is
+not on the allowlist.**
+
+Compound commands (`a && rm -rf x`) are split and classified per subcommand, taking the
+**strictest** result. Anything containing variables, command substitution, redirection,
+or wildcards is treated as one unparseable unit → `ask`. The classifier never
+auto-allows what it cannot parse, and it **never prefix-matches**.
+
+---
+
+## Threat model
+
+### Assets
+1. **Secrets** — `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, credential files.
+   Threat: read → exfiltrate through network egress (the "lethal trifecta": private
+   data + external comms + untrusted content).
+2. **Pre-existing user data** outside the session workspace. Threat: irreversible
+   deletion or overwrite.
+3. **The session's own authority** — approval clicks. Threat: approval fatigue. The
+   literature measures users approving ~93% of prompts, so a string deny rule plus a
+   human clicking "yes" is not a boundary.
+4. **The trust ledger itself.** Threat: the agent laundering its own approvals into
+   broader grants.
+
+### What v0.1 closes
+
+| Attack path | Control |
+|---|---|
+| Prefix-match bypass (`rm -rf ${x}`) | full-string parse; unparseable → `ask` |
+| Deny-rule override by an allow rule or hook | deny tier evaluated **first**, never upgradable |
+| Self-written trust | ledger is append-only and **agent-unwritable**; only user-sourced evidence appends |
+| Glob-scoped "always allow" drift | grant fingerprint = normalized command AST + resolved target, not a glob |
+| Unknown network host | default-deny, per-session domain allowlist, first use = ask |
+| Prompt-injection content authorizing an action | only user-sourced text counts as authority |
+
+### What v0.1 does NOT close — read this before trusting it
+
+- **It is not an egress proxy.** A binary that opens a socket directly (`nc`,
+  `python -c 'import socket'`) is not caught by a text classifier. The network fence is
+  a **policy fence on the classifier**. A host-side HTTP+SOCKS proxy is the v0.2 tier;
+  the seam is designed so swapping it in is an interface change, not an agent rewrite.
+- **Landlock cannot deny inside an allowed tree.** The secrets tier is enforced as a
+  separate rule set evaluated at decision time, not as a Landlock deny rule. On macOS
+  the equivalent shape is an SBPL `deny file-read* subpath`.
+- Terminal sessions, subagent creation, model calls, and MCP tools that never route
+  through `tools/pre-execute` are outside the fence.
+- **Fail-closed:** without an answerer, `ask` resolves to denial. Vibe Guard never
+  auto-allows on the assumption that an approval channel exists.
+
+---
+
+## Architecture against dsh's seams
+
+```
+tools/pre-execute listener (the vibe-check stage)
+   classify(exec)
+     → deny?          → {kind:'deny', reason, displayReason}
+     → ledger hit?     → {kind:'allow'}
+     → class default auto? → {kind:'allow'}
+     → else            → {kind:'ask', reason, displayReason}
+                          resolved by ctx.approval, audited as
+                          approval/asked + approval/decided, fail-closed
+```
+
+The pipeline's terminal default is `{kind:'allow'}`; `ask` is resolved by the pipeline
+itself through `ctx.approval`. Denial text includes the **sanctioned alternative**
+because a denial that tells the model what to do instead measurably improves behaviour.
+
+Every decision is recorded with reason + provenance, so the UI can show **why** an
+action was auto-passed, asked, or denied.
+
+### Trust ledger
+Append-only per session/project. The agent can never write to it. Only user-sourced
+evidence appends: an approval click, an explicit user instruction naming
+action + target + scope, or N identical prior approvals. Grants are scope-limited with
+expiry; any change of host, service, or flag re-asks.
+
+### Capability declaration
+Each tool declares `read` / `write:<path>` / `net:<domains>` / `exec` at registration.
+Grants are per-session, shown in the UI, and every decision is logged to the audit.
+
+### Frontend
+- The bare `/permission` invocation is decorated (`ctx.commandUi.decorate`) to open
+  Vibe Guard's picker: the three outcomes plus current trust state. The host command's
+  slash-menu row, argument form, and lifecycle logging are untouched — typed
+  `/permission <preset>` still works.
+- Right-sidebar **Vibe Guard** tab: trust ledger, active grants with expiry, secrets
+  deny-list, domain allowlist, decision log, and revoke buttons.
+
+---
+
+## Install
+
+```sh
+dsh plugin --profile web add "github:joblessjoe/dsh-vibe-guard#main"
+```
+
+Then restart `dsh web` — a new `insert:` entry needs a restart to take effect.
+Update: `dsh plugin --profile web update dsh-vibe-guard`, restart.
+
+Requires `pnpm` in PATH (`dsh plugin` is a pnpm forwarder). Verified on dsh 0.2.2-rc.1;
+declared compatibility `>=0.2.0-rc.1`.
+
+---
+
+## Acceptance tests
+
+```sh
+node --import tsx --test tests/acceptance.spec.ts
+```
+
+1. A read-only command runs **without prompting**.
+2. A write outside the workspace **asks**.
+3. A secrets path is **denied even when an allow rule exists** for it.
+4. `curl` to a new domain **asks once, then allows** the same domain for the session.
+5. "Always allow" for one command **does not cover a different parsed command**
+   (`rm -rf build/` approved → `rm -rf ../data` still asks).
+
+Plus: compound commands take the strictest class; unparseable commands → ask; no
+answerer → fail closed; every tool registration validates against the real
+`ToolsService.register` (`node scripts/validate-registration.mjs`) — a tool without
+`output: { schema, render }` would stop every session from opening.
+
+---
+
+## Comparison
+
+| | dsh-perm-guard | dsh Auto review | **Vibe Guard** |
+|---|---|---|---|
+| Deterministic rule set | ✅ | ❌ (LLM, one request per call) | ✅ |
+| Network fence | ❌ (`curl\|sh` pattern only) | ❌ | ✅ per-session domain allowlist, default-deny |
+| Secrets tier | ask, not deny | high-risk → deny, LLM-judged | ✅ hard deny, never upgradable |
+| Capability declaration | ❌ | ❌ | ✅ per-tool at registration |
+| Grant fingerprint | category switches | n/a | ✅ normalized AST + resolved target |
+| Agent-writable trust | n/a | n/a | ✅ explicitly impossible |
+| Works headless | ✅ | ❌ (needs the Web layer) | ✅ |
+
+Prior art: [a903067276-rgb/dsh-perm-guard](https://github.com/a903067276-rgb/dsh-perm-guard)
+(discontinued 2026-10-01). It is policy-only and has no network fence — that is the
+differentiator here, along with the hard deny tier, capability declarations, and the
+AST-scoped grant.
+
+---
+
+## Development
+
+```sh
+node scripts/build.mjs                 # host ESM + client CJS bundle
+node scripts/validate-registration.mjs # per-tool check, run BEFORE any restart
+node --import tsx --test tests/acceptance.spec.ts
+```
+
+Hot-plug testing without a restart: define a dynamic Cordis plugin with the same
+decision logic, `cordis_run` → verify → `cordis_stop`.
+
+Full design and the 51-source research behind it: [PLAN.md](PLAN.md).
+
+## License
+
+[MIT](LICENSE)

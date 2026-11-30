@@ -1,0 +1,12 @@
+# dsh-vibe-guard bundle mount.
+# A NEW plugin contributes a brand-new profile entry, so the row is an `insert:`
+# (a bare `- id:` would patch an existing id and fail silently).
+# Adding a new `insert:` requires a dsh web restart to take effect.
+#
+# Vibe Guard does NOT contribute a named permission preset: `custom` and `auto`
+# are reserved names in @deepseek-ai/dsh-permission-presets and custom presets
+# cannot be persisted. It layers on the two real knobs
+# (workspace-write + ask) and shows its own state as plugin state.
+- insert:
+    - id: dsh-vibe-guard
+      name: 'dsh-vibe-guard'
