@@ -1,24 +1,20 @@
 /**
  * Vibe Guard client half.
  *
- * Two seats:
- * 1. a bare-invocation decoration on the HOST `/permission` command. The host
- *    command's slash-menu row, its argument form and its durable lifecycle
- *    logging are untouched — a decoration replaces only the bare menu-pick/enter.
- *    `/permission <preset>` keeps working. Selecting here moves the two real
- *    knobs through the host (`setSandboxMode` + `setApprovalPolicy`); no named
- *    preset is contributed, because `auto` is reserved for the Auto integration
- *    and `custom` presets cannot be persisted.
- * 2. the right-sidebar "Vibe Guard" tab, registered as a tab type plus the two
- *    keyed seats (`sidebar.right.pane.tab` and `sidebar.right.pane.tab.title`).
+ * One seat: the right-sidebar "Vibe Guard" tab, registered as a tab type plus the
+ * two keyed seats (`sidebar.right.pane.tab` and `sidebar.right.pane.tab.title`).
+ * The HOST `/permission` command is NOT decorated — dsh 0.2.2 already owns that
+ * decoration (ui-permission-presets); a second one throws and stopped dsh-web from
+ * booting. Tier switching lives in the tab: it moves the two real knobs
+ * (`setSandboxMode` + `setApprovalPolicy`) through the host route. No named preset
+ * is contributed, because `auto` is reserved for the Auto integration and `custom`
+ * presets cannot be persisted.
  *
  * React is external (the harness module table provides it); styling uses theme
  * tokens only, and only existing slots are used.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ClientSessionContext } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
-import type { CommandUiContract, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -33,10 +29,9 @@ import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './VibeG
 export const name = 'dsh-vibe-guard-client'
 
 /** Services this client needs from the harness. */
-export const inject = ['slots', 'locale', 'commandUi', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'sidebarRightTabs']
 
 const TAB_ID = 'dsh-vibe-guard'
-const TIERS: readonly Tier[] = ['auto', 'ask', 'deny']
 
 /** One store per Session/Project; the tab and the picker read the same store. */
 const stores = new Map<SessionId, SnapshotStore<VibeGuardState>>()
@@ -91,48 +86,13 @@ function storeFor(sessionId: SessionId, t: TranslateNS<typeof NS>): SnapshotStor
   return store
 }
 
-/** `N classes · <class list> · last reason · provenance` for one outcome. */
-function tierDetail(view: VibeGuardView, tier: Tier, t: TranslateNS<typeof NS>): string {
-  const classes = Object.entries(view.classes).filter(([, outcome]) => outcome === tier).map(([name]) => name)
-  const parts = [`${classes.length} ${t('classes.count')}`]
-  if (classes.length > 0) parts.push(classes.slice(0, 4).join(', '))
-  const last = view.ledger.filter(e => e.outcome === tier).at(-1)
-  if (last !== undefined) parts.push(`${t('decision.reason')}: ${last.reason} · ${t('decision.provenance')}: ${last.provenance}`)
-  return parts.join(' · ')
-}
-
-function stateDetail(view: VibeGuardView, t: TranslateNS<typeof NS>): string {
-  const live = view.grants.filter(g => g.expiresAt === null || g.expiresAt > Date.now()).length
-  return `${view.ledger.length} ${t('section.ledger').toLowerCase()} · ${live} ${t('section.grants').toLowerCase()} · ${view.networkAllowlist.length} ${t('section.allowlist').toLowerCase()}`
-}
-
-function optionsOf(view: VibeGuardView, t: TranslateNS<typeof NS>): SelectOption[] {
-  const tierGroup = { name: 'tier', label: t('picker.group.tier') }
-  const stateGroup = { name: 'session', label: t('picker.group.session') }
-  const options: SelectOption[] = TIERS.map(tier => ({
-    id: tier,
-    label: t(`tier.${tier}`),
-    detail: tierDetail(view, tier, t),
-    group: tierGroup,
-    ...(view.mode === tier ? { active: true, badge: t('tier.current') } : {}),
-  }))
-  options.push({
-    id: 'state',
-    label: t('picker.state'),
-    detail: stateDetail(view, t) + (view.apply === undefined ? ` · ${t('picker.readonly')}` : ''),
-    group: stateGroup,
-  })
-  return options
-}
-
 /**
- * Register the picker decoration, the sidebar tab type and its two seats.
+ * Register the sidebar tab type and its two seats.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
 
   const t = ctx.locale.bind(NS)
-  const command = ctx.get('commandUi') as CommandUiContract
 
   ctx.effect(() => ctx.locale.register(NS, { en, de }), 'vibe-guard: locales')
 
@@ -160,6 +120,11 @@ export function apply(ctx: ClientContext): void {
     hooks: { vibeGuard: storeFor(sessionId, t) },
     revoke: async (fingerprint: string) => {
       const body = await postJson('revoke', { session: sessionId, fingerprint })
+      if (body?.ok === true) await refresh(sessionId, t)
+      return body?.ok === true
+    },
+    setTier: async (tier: Tier) => {
+      const body = await postJson('tier', { session: sessionId, tier })
       if (body?.ok === true) await refresh(sessionId, t)
       return body?.ok === true
     },
