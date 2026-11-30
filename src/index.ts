@@ -17,22 +17,17 @@
  * @module dsh-vibe-guard
  */
 
-import { realpathSync, lstatSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
+import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
-import { classify, isSecretPath, type EffectClass } from './classifier.ts'
 import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { TrustLedger, type Provenance, type Outcome } from './ledger.ts'
+import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
-import { CapabilityRegistry, capabilityFor, type Capability } from './capabilities.ts'
+import { CapabilityRegistry, type Capability } from './capabilities.ts'
 import { Audit, type Decision } from './audit.ts'
-
-/** Tools whose arguments carry a command string. */
-const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
-/** Tools whose arguments carry a target path. */
-const PATH_TOOLS = new Set(['write', 'edit', 'read'])
+import { createGate, PATH_TOOLS } from './gate.ts'
+import { TOOL_DEFINITIONS } from './tools.ts'
 
 export interface VibeGuardView {
   mode: 'auto' | 'ask' | 'deny'
@@ -44,15 +39,13 @@ export interface VibeGuardView {
   revoke(fingerprint: string): boolean
 }
 
-/** Resolve a path and reject a symlinked root, matching how sandbox-policy does it. */
-function resolvePath(p: string): string {
-  const abs = p.startsWith('~') ? resolve(p.replace(/^~/, process.env.HOME ?? '')) : resolve(p)
-  try {
-    if (lstatSync(abs).isSymbolicLink()) return realpathSync(abs)
-  } catch {
-    /* not present yet — resolve textually, which is what the deny check needs */
+/** Default capability declaration per tool family. */
+function capabilitiesForTool(toolName: string): Capability[] {
+  if (PATH_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'write', target: null }]
+  if (toolName === 'bash' || toolName === 'pwsh' || toolName === 'shell' || toolName === 'terminal') {
+    return [{ kind: 'read', target: null }, { kind: 'exec', target: null }, { kind: 'net', target: null }]
   }
-  return abs
+  return [{ kind: 'read', target: null }]
 }
 
 export class VibeGuardService extends Service {
@@ -71,17 +64,30 @@ export class VibeGuardService extends Service {
     return this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint)
   }
 
+  /**
+   * Move the two real knobs. Vibe Guard never contributes a named preset: `auto`
+   * is reserved for the Auto integration and `custom` cannot be persisted, so the
+   * picker legitimately reads `custom` for this combo.
+   */
+  apply(session: unknown, tier: 'auto' | 'ask' | 'deny'): void {
+    // `auto` here means "the classifier decides and only asks when it must" — the
+    // knobs themselves stay workspace-write + ask, which is the only pair a plugin
+    // can drive. A tier of `deny` is the headless stance: approval policy `never`,
+    // so every ask resolves to a deterministic rejection.
+    setApprovalPolicy(session as never, tier === 'deny' ? 'never' : 'ask')
+    setSandboxMode(session as never, 'workspace-write')
+  }
+
   view(session: string): VibeGuardView {
     const scope = this.ledger.view(session)
-    const caps = this.capabilities.view(session)
     return {
-      mode: 'ask',
+      mode: this.policy.table['exec'] === 'auto' ? 'auto' : 'ask',
       classes: this.policy.table,
       denyList: [...this.policy.table.entries()].filter(([, m]) => m === 'deny').map(([c]) => c),
       networkAllowlist: this.network.view(session),
       grants: scope.grants,
       ledger: scope.ledger,
-      revoke: (fingerprint: string) => this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint),
+      revoke: (fingerprint: string) => this.revoke(fingerprint),
     }
   }
 }
@@ -91,82 +97,12 @@ export const name = 'dsh-vibe-guard'
 export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
   const guard = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE)
 
-  /**
-   * Per-call path resolution against the session's effective workspace root, so a
-   * symlinked root cannot smuggle a secrets path into the workspace.
-   */
-  const rootFor = (agent: unknown): string => {
-    const session = (agent as { session?: { header?: { cwd?: string } } })?.session
-    const root = session?.header?.cwd ?? process.cwd()
-    return resolve(root)
-  }
+  // 1. The vibe-check stage.
+  ctx.on('tools/pre-execute', createGate(guard))
 
-  const scopeFor = (agent: unknown): string => {
-    const session = (agent as { session?: { id?: string } })?.session
-    return session?.id ?? 'session:anonymous'
-  }
-
-  /** The vibe-check stage: one ordered pre-execute listener. */
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    const args = (exec.arguments ?? {}) as Record<string, unknown>
-    const isCommand = COMMAND_TOOLS.has(exec.name)
-    const isPath = PATH_TOOLS.has(exec.name)
-    if (!isCommand && !isPath) return next()
-
-    const root = rootFor(exec.agent)
-    const call = classify(exec.name, args, root, resolvePath)
-    const scope = scopeFor(exec.agent)
-    const host = call.hosts[0] ?? null
-
-    const resolution = guard.policy.resolve({
-      cls: call.cls,
-      fingerprint: call.fingerprint,
-      scope,
-      host,
-      tool: exec.name,
-      command: call.summary,
-    })
-
-    const decision: Decision = {
-      id: randomUUID(),
-      at: Date.now(),
-      session: scope,
-      tool: exec.name,
-      command: call.summary,
-      cls: call.cls,
-      outcome: resolution.mode === 'auto' ? 'auto' : resolution.mode === 'deny' ? 'deny' : 'ask',
-      reason: resolution.reason,
-      provenance: resolution.provenance,
-    }
-    guard.audit.record(decision)
-
-    // Persist the decision through the host session log when one is open.
-    const session = (exec.agent as { session?: { append?: (event: string, data: unknown) => void } })?.session
-    if (typeof session?.append === 'function') {
-      try {
-        session.append('vibe-guard/decision', decision)
-      } catch {
-        /* between turns: the audit pair must be turn-enclosed, so skip the durable write */
-      }
-    }
-
-    if (resolution.mode === 'deny') return { kind: 'deny', reason: resolution.reason }
-    if (resolution.mode === 'auto') return next()
-
-    // ask: the pipeline resolves this through ctx.approval and fails closed
-    // without an answerer. Record the capability the call needs so the UI can
-    // show what is being asked for.
-    guard.capabilities.grant(exec.name, capabilityFor(call.cls, call.paths[0] ?? host), scope, 'approval')
-
-    return { kind: 'ask', reason: resolution.reason, displayReason: resolution.displayReason }
-  })
-
-  /**
-   * Capability declaration. There is no `tools/register` event — the registry
-   * emits `tools/change` — so declarations are recorded for tools this plugin
-   * registers at registration time, and the session capability map is rebuilt
-   * from the tool set on every contribution change.
-   */
+  // 2. Capability declaration. There is no `tools/register` event — the registry
+  //    emits `tools/change` — so declarations are recorded for tools this plugin
+  //    registers at registration time, and rebuilt from the tool set on change.
   ctx.on('tools/change', () => {
     for (const schema of ctx.tools.schemas()) {
       if (typeof schema?.name === 'string' && !guard.capabilities.has(schema.name)) {
@@ -175,13 +111,8 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
     }
   })
 
-  // --- tools ---------------------------------------------------------------
-  // Every tool needs output { schema, render } or register() throws and NO
-  // session opens in dsh-web. Validate before restart:
-  // scripts/validate-registration.mjs
-
-  // Register every tool definition. `output: { schema, render }` is mandatory —
-  // without it register() throws and every session fails to open in dsh-web.
+  // Every tool needs output { schema, render } or register() throws and NO session
+  // opens in dsh-web. Validated by scripts/validate-registration.mjs.
   const executes: Record<string, (args: Record<string, unknown>) => unknown> = {
     vibe_guard_status: (args) => {
       const scope = typeof args.session === 'string' ? args.session : 'current'
@@ -210,11 +141,5 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
   return guard
 }
 
-/** Default capability declaration per tool family. */
-function capabilitiesForTool(toolName: string): Capability[] {
-  if (PATH_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'write', target: null }]
-  if (COMMAND_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'exec', target: null }, { kind: 'net', target: null }]
-  return [{ kind: 'read', target: null }]
-}
-
-export type { EffectClass }
+export type { EffectClass, Decision, Provenance }
+export { createGate, resolveAsk } from './gate.ts'

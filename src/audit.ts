@@ -17,6 +17,8 @@ export interface Decision {
   session: string
   tool: string
   command: string
+  /** Normalized command AST + resolved target — what a grant is keyed on. */
+  fingerprint: string
   cls: string
   outcome: Outcome
   reason: string

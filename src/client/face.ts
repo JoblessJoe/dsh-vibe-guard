@@ -1,0 +1,83 @@
+/**
+ * Client face of the host `vibeGuard` service.
+ *
+ * The host half (src/index.ts, written separately) owns the ledger, the
+ * classifier and the two real knobs. The client never reimplements policy: it
+ * reads the published view and asks the host to move the knobs.
+ */
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+
+/** One outcome tier of the class table. */
+export type Tier = 'auto' | 'ask' | 'deny'
+
+/** One recorded decision (append-only, agent-unwritable on the host). */
+export interface LedgerEntry {
+  id: string
+  at: number
+  tool: string
+  command: string
+  outcome: Tier | 'approved' | 'rejected'
+  /** Why this decision was made. */
+  reason: string
+  /** Where the rule came from: settings, user grant, deny-list, approval. */
+  provenance: string
+}
+
+export interface Grant {
+  fingerprint: string
+  scope: string
+  /** null = no expiry. */
+  expiresAt: number | null
+  source: 'user' | 'approval'
+}
+
+export interface NetworkAllow {
+  domain: string
+  grantedAt: number
+  source: 'user' | 'approval'
+}
+
+/** The published per-session view, exactly as the host exposes it. */
+export interface VibeGuardView {
+  /** Current effective tier. */
+  mode: Tier
+  /** Class table: class name -> outcome. */
+  classes: Record<string, Tier>
+  denyList: string[]
+  networkAllowlist: NetworkAllow[]
+  grants: Grant[]
+  ledger: LedgerEntry[]
+  revoke(fingerprint: string): boolean
+}
+
+/**
+ * ASSUMPTIONS about the host face (the host is written in parallel; these are
+ * the two members the client needs on top of the published view):
+ *
+ * 1. `view(sessionId)` — the same view resolved per Session, so the tab can
+ *    show the ledger per session/project. Without it the client falls back to
+ *    the view `ctx.get('vibeGuard')` returns for the current Session.
+ * 2. `apply(tier)` — moves the TWO REAL KNOBS only
+ *    (`setSandboxMode(session, 'workspace-write')` +
+ *    `setApprovalPolicy(session, 'ask')` on the host). The client cannot call
+ *    those host functions itself: `@deepseek-ai/dsh-sandbox-policy` and
+ *    `@deepseek-ai/dsh-user-approval` are host packages, not in the client
+ *    module table. No named preset is contributed for this — `auto` is reserved
+ *    for the Auto integration and `custom` presets cannot be persisted.
+ *
+ * Both are optional in this type so a host without them degrades to a read-only
+ * tab instead of throwing.
+ */
+export interface VibeGuardFace extends VibeGuardView {
+  view?: (sessionId: SessionId) => VibeGuardView
+  apply?: (tier: Tier) => void
+  /** Optional invalidation observable; without it the store refreshes on read. */
+  invalidations?: HostObservable<{ count: number }>
+}
+
+/** Store state the tab and the picker subscribe to. */
+export interface VibeGuardState {
+  view: VibeGuardView | null
+  error: string | null
+}

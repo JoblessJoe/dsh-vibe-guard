@@ -91,6 +91,11 @@ test('3. secrets path is denied even when an allow rule exists', () => {
   const loose = harness({ ...DEFAULT_TABLE, secrets: 'auto' })
   const r2 = loose.policy.resolve({ cls: 'secrets', fingerprint: call.fingerprint, scope: 's1', host: null, tool: 'bash', command: call.summary })
   assert.equal(r2.mode, 'deny', 'deny tier is never upgradable, not even by the mode table')
+
+  // A secrets filename is secrets wherever it lives, including relative to the
+  // workspace — `cat .env` must not read-only-pass.
+  const relative = classify('bash', { command: 'cat .env' }, WORKSPACE, resolvePath)
+  assert.equal(relative.cls, 'secrets', 'relative .env inside the workspace is still a secrets path')
 })
 
 // --- 4. curl to a new domain asks once then allows ----------------------
