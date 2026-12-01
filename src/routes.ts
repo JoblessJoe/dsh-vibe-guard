@@ -73,7 +73,7 @@ export function buildRoutes(
       handle: async (request) => {
         const body = await request.json().catch(() => ({})) as { session?: string; tier?: string }
         const tier = String(body.tier ?? '')
-        if (tier !== 'auto' && tier !== 'ask' && tier !== 'deny') return json({ ok: false, code: 'invalidTier' }, 400)
+        if (tier !== 'auto' && tier !== 'ask') return json({ ok: false, code: 'invalidTier' }, 400)
         const session = String(body.session ?? 'current')
         // The deny tier is never lifted by a tier change: applyTier keeps secrets = deny.
         // And the tier must move the session's real knobs, not just the class table.

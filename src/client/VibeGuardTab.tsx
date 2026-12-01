@@ -16,8 +16,6 @@ export interface VibeGuardTabInjected {
   }
   /** Revoke one grant through the host (the ledger itself is append-only). */
   revoke: (fingerprint: string) => Promise<boolean>
-  /** Move this Session's tier through the host, which moves the real knobs. */
-  setTier: (tier: Tier) => Promise<boolean>
 }
 
 export type VibeGuardTabProps =
@@ -68,11 +66,10 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
  * @param props - the session store, the host actions and localized copy.
  * @returns the tier switch, the class counts and the five sections.
  */
-export function VibeGuardTab({ useVibeGuard, revoke, setTier, t }: VibeGuardTabProps): ReactNode {
+export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
-  const [tierFailed, setTierFailed] = useState(false)
 
   if (state.error !== null) return <p style={S.muted}>{state.error}</p>
   if (view === null) return <p style={S.muted}>{t('loading')}</p>
@@ -87,27 +84,10 @@ export function VibeGuardTab({ useVibeGuard, revoke, setTier, t }: VibeGuardTabP
   return (
     <div style={S.page}>
       <div style={S.head}>
-        <div style={S.tierRow}>
-          {TIER_ORDER.map(tier => (
-            <button
-              type="button"
-              key={tier}
-              style={view.mode === tier ? S.tierActive : S.tierBtn}
-              aria-pressed={view.mode === tier}
-              onClick={async () => {
-                setTierFailed(false)
-                if (!(await setTier(tier))) setTierFailed(true)
-              }}
-            >
-              {t(`tier.${tier}`)}
-            </button>
-          ))}
-        </div>
         <span style={S.meta}>
           {TIER_ORDER.map(k => `${counts[k] ?? 0} ${k}`).join(' · ')}
         </span>
       </div>
-      {tierFailed ? <p style={S.errText}>{t('tier.failed')}</p> : null}
 
       <Section title={t('section.ledger')} hint={t('ledger.appendOnly')}>
         <p style={S.meta}>

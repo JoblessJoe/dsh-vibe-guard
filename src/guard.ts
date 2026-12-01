@@ -113,18 +113,15 @@ export class VibeGuard {
    * (`auto` is reserved for the Auto integration, `custom` cannot be persisted).
    */
   /** The tier the user selected. Reported as-is: the secrets deny tier is not the mode. */
-  private tier: 'auto' | 'ask' | 'deny' = 'ask'
+  private tier: 'auto' | 'ask' = 'ask' // `ask` = Vibe Guard off (strict table)
 
   /**
    * Apply a tier to the class table. The secrets deny tier is never lifted.
    *
    * `auto` = the steer table (pause once on dangerous, never fully silent); `ask` = the strict
-   * table (ask at every boundary); `deny` shares the steer table — they differ in the approval policy, not here: `deny` is the
-   * headless stance where the approval policy is `never`, so an ask resolves to a
-   * deterministic rejection. A `deny` tier must not deny `ls`: auto classes stay
-   * auto.
+   * table, i.e. Vibe Guard off. There is no deny tier: only the secrets class denies.
    */
-  applyTier(tier: 'auto' | 'ask' | 'deny'): VibeGuardView {
+  applyTier(tier: 'auto' | 'ask'): VibeGuardView {
     this.tier = tier
     for (const cls of Object.keys(this.policy.table)) {
       // secrets is never lifted; rule-write can never be auto, so a tier change
@@ -138,7 +135,7 @@ export class VibeGuard {
     return this.view('current')
   }
 
-  currentTier(): 'auto' | 'ask' | 'deny' {
+  currentTier(): 'auto' | 'ask' {
     return this.tier
   }
 }
