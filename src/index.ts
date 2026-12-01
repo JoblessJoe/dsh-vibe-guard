@@ -145,8 +145,8 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // Every tool needs output { schema, render } or register() throws and NO session
   // opens in dsh-web. Validated by scripts/validate-registration.mjs.
   const executes: Record<string, (args: Record<string, unknown>, exec?: any) => unknown> = {
-    vibe_guard_status: (args) => {
-      const scope = typeof args.session === 'string' ? args.session : 'current'
+    vibe_guard_status: (args, exec?: any) => {
+      const scope = statusScope(args, exec)
       const view = core.view(scope)
       return {
         mode: view.mode,

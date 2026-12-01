@@ -11,13 +11,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { classify, isSecretPath, normalizeHost, resolvePath as realResolve } from '../src/classifier.ts'
+import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 import { Policy, DEFAULT_TABLE } from '../src/policy.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard, statusScope } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { resolve as pathResolve } from 'node:path'
@@ -292,6 +292,51 @@ test('BUG-30: a parsed command that crosses no boundary runs without a prompt', 
     opaque: false,
   }).mode, 'deny', 'the relaxation never overrides an explicit user setting')
 })
+// --- BUG-31: opaque must be consulted in the decision path, not just set ---
+test('BUG-31: an unparseable command cannot auto-pass on a harmless class', () => {
+  const h = harness()
+  const echo = decide(h, 'bash', { command: 'echo $HOME' })
+  assert.equal(echo.call.cls, 'read-only', 'echo is a known read-only binary')
+  assert.equal(echo.call.opaque, true, 'the value depends on an expansion the parser cannot read')
+  assert.equal(echo.resolution.mode, 'ask', 'the docs promise: never auto-allow what cannot be parsed')
+
+  // A single-quoted dollar is a literal, not an expansion — that is parseable.
+  const literal = decide(h, 'bash', { command: "grep '$x' src/a.ts" })
+  assert.equal(literal.call.opaque, false, "a single-quoted $ is text, not an expansion")
+  assert.equal(literal.resolution.mode, 'auto')
+
+  // User-sourced authority still covers an unparseable call: the user approved that
+  // exact string, so the grant is keyed on the exact parsed fingerprint.
+  h.ledger.grant(echo.call.fingerprint, 's1', 'user')
+  assert.equal(h.policy.resolve({
+    cls: echo.call.cls, fingerprint: echo.call.fingerprint, scope: 's1', host: null, tool: 'bash',
+    command: 'echo $HOME', opaque: true,
+  }).mode, 'auto', 'a user grant is authority for the exact parsed string')
+})
+
+// --- BUG-32: the status tool read the wrong scope, so the decision log looked empty ---
+test('BUG-32: the status tool defaults to the Session it is running in', () => {
+  assert.equal(statusScope({}, { agent: { session: { id: 's1' } } }), 's1',
+    'the audit is keyed by the real Session id, not the literal "current"')
+  assert.equal(statusScope({ session: 'other' }, { agent: { session: { id: 's1' } } }), 'other',
+    'an explicit session argument still wins')
+  assert.equal(statusScope({}, undefined), 'current', 'no execution context falls back to current')
+})
+
+// --- BUG-33: a separator inside quotes is text, not a subcommand -----------
+test('BUG-33: a quoted pipe does not split the command', () => {
+  const h = harness()
+  const grep = decide(h, 'bash', { command: 'grep -E "^(not ok|# tests|# pass|# fail)" out.txt' })
+  assert.equal(grep.call.parts.length, 1, 'the pipe is inside the pattern, not a pipeline')
+  assert.equal(grep.call.cls, 'read-only', 'this is an ordinary read')
+  assert.equal(grep.resolution.mode, 'auto', 'a quoted pattern must not cause a prompt')
+
+  // A real pipeline still splits, and `2>&1` is a descriptor dupe, not a separator.
+  assert.equal(splitCommand('ls | wc -l').parts.length, 2)
+  assert.equal(splitCommand('grep x file 2>&1 | head').parts.length, 2, '2>&1 stays inside its subcommand')
+  assert.equal(splitCommand('ls && rm -rf build/').parts.length, 2, '&& is a real separator')
+})
+
 // --- BUG-29: the gate must follow a symlink, not resolve it textually -------
 test('BUG-29: a symlinked path resolves to its target, so a symlink into ~/.ssh is secrets', () => {
   const dir = `/tmp/vibe-guard-symlink-${process.pid}`
