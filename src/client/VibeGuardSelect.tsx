@@ -47,7 +47,7 @@ const VG_ID = TIER_PREFIX + 'auto'
 const VibeGuardGlyph = (): ReactNode => (
   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" stroke="#7c3aed" strokeWidth="1.8" />
-    <path d="M8 12.5h2.2l1.3-2.6 1.6 4 1.2-2.4H16" stroke="#8b5cf6" strokeWidth="1.8" />
+    <path d="M9.8 9.5 7.3 12l2.5 2.5M14.2 9.5l2.5 2.5-2.5 2.5M13 8.8 11 15.2" stroke="#8b5cf6" strokeWidth="1.8" />
   </svg>
 )
 
