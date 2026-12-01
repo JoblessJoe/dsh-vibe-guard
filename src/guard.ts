@@ -127,6 +127,9 @@ export class VibeGuard {
       // secrets is never lifted; rule-write can never be auto, so a tier change
       // must not make the rule tool self-approving.
       if (cls === 'secrets' || cls === 'rule-write') continue
+      // A `deny` tier is the headless stance: the approval policy is `never`, so a
+      // class that would ask has nobody to answer it. The table still says ask — the
+      // policy resolves it — because a deny here is an escalation, not a silent block.
       this.policy.table[cls as keyof typeof this.policy.table] = tier === 'auto' ? 'auto' : DEFAULT_TABLE[cls as keyof ClassTable]
     }
     return this.view('current')

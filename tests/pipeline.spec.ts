@@ -113,32 +113,34 @@ test('network domain asks once, then the pipeline allows it for the session', as
 
 test('"always allow" covers the exact parsed command only', async () => {
   const h = harness('allowed-once')
-  await h.run('bash', { command: 'rm -rf build/' }, 'c1')
+  await h.run('bash', { command: 'rm -rf ../data' }, 'c1')
   const fingerprint = h.core.audit.view('s1')[0].fingerprint
   h.core.ledger.grant(fingerprint, 's1', 'user')
 
-  const same = await h.run('bash', { command: 'rm -rf build/' }, 'c2')
+  const same = await h.run('bash', { command: 'rm -rf ../data' }, 'c2')
   assert.equal(same.kind, 'dispatch')
   assert.equal(h.core.audit.view('s1')[1].outcome, 'auto', 'the grant covers this exact parsed command')
 
-  await h.run('bash', { command: 'rm -rf ../data' }, 'c3')
+  // A different parsed command is a different fingerprint. Use a target outside the
+  // workspace, because destructive inside it is auto by the sandbox rule, not by a grant.
+  await h.run('bash', { command: 'rm -rf ../other' }, 'c3')
   assert.equal(h.core.audit.view('s1')[2].outcome, 'ask', 'a different parsed command still asks')
 })
 
 test('a single approval does not create a persistent grant', async () => {
   const h = harness('allowed-once')
-  await h.run('bash', { command: 'rm -rf build/' }, 'c1')
+  await h.run('bash', { command: 'rm -rf ../data' }, 'c1')
   const fingerprint = h.core.audit.view('s1')[0].fingerprint
   assert.equal(h.core.ledger.view('s1').grants.length, 0, 'allowed-once is one-shot')
 
   // Only N identical prior approvals downgrade the class default.
-  for (let i = 0; i < 3; i++) await h.run('bash', { command: 'rm -rf build/' }, `c${2 + i}`)
+  for (let i = 0; i < 3; i++) await h.run('bash', { command: 'rm -rf ../data' }, `c${2 + i}`)
   assert.equal(h.core.ledger.view('s1').grants.length, 1, 'N identical approvals is the only downgrade path')
 })
 
 test('compound command takes the strictest class through the pipeline', async () => {
   const h = harness('unavailable')
-  const out = await h.run('bash', { command: 'ls && rm -rf build/' })
+  const out = await h.run('bash', { command: 'ls && rm -rf ../data' })
   assert.equal(h.core.audit.view('s1')[0].cls, 'destructive')
   assert.equal(out.kind, 'post-result', 'the read-only half does not make the whole chain safe')
 })
