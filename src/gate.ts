@@ -12,10 +12,12 @@
  * @module dsh-vibe-guard/gate
  */
 
-import { classify, resolvePath } from './classifier.ts'
+import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
+import type { RuleEffect, RuleScope } from './rules.ts'
+import { resolve as pathResolve } from 'node:path'
 
 export interface GateExec {
   name: string
@@ -42,6 +44,14 @@ export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
   return abs
 }
 
+/** Resolve a rule target to an absolute path for the deny match. */
+function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
+  const raw = typeof args.target === 'string' ? args.target.trim() : ''
+  if (raw === '') return null
+  if (raw.startsWith('/') || raw.startsWith('~')) return resolvePath(raw)
+  return resolvePath(pathResolve(root, raw))
+}
+
 /**
  * Build the listener. `next()` is the pipeline's terminal default, which allows.
  * The pipeline itself resolves `ask` through ctx.approval; the gate does not.
@@ -52,7 +62,10 @@ export function createGate(guard: VibeGuard) {
 
     const isCommand = COMMAND_TOOLS.has(exec.name)
     const isPath = PATH_TOOLS.has(exec.name)
-    if (!isCommand && !isPath) return next()
+    // The rule tool is gated too: its own class is rule-write and can never be
+    // auto-allowed, so a rule proposal always reaches the user.
+    const isRule = exec.name === RULE_TOOL
+    if (!isCommand && !isPath && !isRule) return next()
 
     const args = (exec.arguments ?? {}) as Record<string, unknown>
     const session = exec.agent?.session
@@ -70,6 +83,11 @@ export function createGate(guard: VibeGuard) {
       tool: exec.name,
       command: call.summary,
       capability,
+      // A rule is keyed on its action and its resolved target, so a deny rule for
+      // folder x covers a write inside x from any tool.
+      path: isRule ? ruleTargetPath(args, root) : (call.paths[0] ?? null),
+      ruleAction: isRule ? String(args.action ?? '') : call.fingerprint,
+      commandPart: call.commandPart,
     })
 
     const decision = {
@@ -99,6 +117,24 @@ export function createGate(guard: VibeGuard) {
     if (exec.callId !== undefined) {
       guard.requestsByCall.set(exec.callId, { tool: exec.name, capability, scope, host, fingerprint: call.fingerprint })
       guard.capabilities.request(exec.name, capability, scope, exec.callId)
+      // A rule call records a PROPOSAL while the question is open. It is not
+      // authority: only the answerer, on a confirmed call, writes it.
+      if (isRule) {
+        const rule = guard.rules.propose({
+          action: String(args.action ?? ''),
+          target: ruleTargetPath(args, root),
+          effect: String(args.effect ?? 'allow') as RuleEffect,
+          scope: String(args.scope ?? 'session') as RuleScope,
+          scopeKey: scope,
+          expiresAt: typeof args.ttl === 'number' ? Date.now() + args.ttl * 1000 : null,
+          text: String(args.text ?? ''),
+          // The agent's phrasing, kept separate from the user's wording.
+          request: String(args.text ?? ''),
+          sessionId: scope,
+        })
+        guard.rulesByCall.set(exec.callId, rule.id)
+        if (guard.requestsByCall.get(exec.callId) !== undefined) guard.requestsByCall.get(exec.callId)!.ruleId = rule.id
+      }
     }
 
     return { kind: 'ask', reason: resolution.reason, displayReason: resolution.displayReason }
@@ -137,6 +173,17 @@ export function createAnswerer(guard: VibeGuard) {
     if (req.callId !== undefined) guard.requestsByCall.delete(req.callId)
 
     if (request === undefined) return outcome
+
+    // A confirmed rule call is the only path that writes a rule. The user's own
+    // wording becomes the rule text; the agent's phrasing stays as the request.
+    if (request.ruleId !== undefined && req.callId !== undefined) {
+      const id = guard.rulesByCall.get(req.callId)
+      const rule = id !== undefined ? guard.rules.view().find((r) => r.id === id) : undefined
+      if (rule !== undefined) {
+        const wording = guard.userText?.wordingOf(scope, rule.text) ?? rule.text
+        guard.rules.confirm(rule.id, scope, wording)
+      }
+    }
 
     // A network approval is a domain grant for the session.
     if (request.host !== null) guard.network.allow(scope, request.host, 'approval')

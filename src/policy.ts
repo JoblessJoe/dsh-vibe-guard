@@ -11,6 +11,7 @@ import { normalizeHost, type EffectClass } from './classifier.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
 import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'
 import { NetworkGate, suggestedAlternative } from './network.ts'
+import type { Rule, RuleStore } from './rules.ts'
 
 export type Mode = 'auto' | 'ask' | 'deny'
 
@@ -25,6 +26,10 @@ export const DEFAULT_TABLE: ClassTable = {
   network: 'ask',
   destructive: 'ask',
   secrets: 'deny',
+  // The rule tool can never be auto-allowed: a rule is written only by a
+  // confirmed call. Policy.resolve refuses to auto-allow this class even if the
+  // table is set to auto, so the requirement is enforced by the gate.
+  'rule-write': 'ask',
 }
 
 export interface Resolution {
@@ -44,6 +49,12 @@ export interface PolicyInput {
   command: string
   /** The capability THIS call needs, so a grant is checked against what was granted. */
   capability?: Capability
+  /** Resolved target path, for a path-prefix rule. */
+  path?: string | null
+  /** The action a rule is keyed on: class name or normalized command AST. */
+  ruleAction?: string
+  /** Normalized command part of this call, matched against a rule action. */
+  commandPart?: string
 }
 
 export class Policy {
@@ -51,22 +62,41 @@ export class Policy {
   private ledger: TrustLedger
   private network: NetworkGate
   private capabilities: CapabilityRegistry
+  private rules: RuleStore | null
 
-  constructor(ledger: TrustLedger, network: NetworkGate, capabilities: CapabilityRegistry, table: ClassTable = DEFAULT_TABLE) {
+  constructor(
+    ledger: TrustLedger,
+    network: NetworkGate,
+    capabilities: CapabilityRegistry,
+    table: ClassTable = DEFAULT_TABLE,
+    rules: RuleStore | null = null,
+  ) {
     this.table = { ...table }
     this.ledger = ledger
     this.network = network
     this.capabilities = capabilities
+    this.rules = rules
   }
 
   /**
-   * Resolve one call. Deny tier first — nothing can override it.
+   * Resolve one call. Precedence is fixed: deny tier > user deny rules > network >
+   * ledger > user allow rule > capability > class default. A user deny rule is
+   * permanent — nothing, including a later allow rule or a tier change, lifts it.
    */
   resolve(input: PolicyInput): Resolution {
     // 1. Hard deny tier, never upgradable.
     if (input.cls === 'secrets') {
       const reason = `deny tier: ${input.command} touches a secrets path. This class cannot be overridden by an allow rule, a grant, or a hook.`
       return { mode: 'deny', reason, provenance: 'deny-tier', displayReason: { en: reason } }
+    }
+
+    // 2. User deny rules, permanent once written.
+    if (this.rules !== null) {
+      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.host)
+      if (deny !== undefined) {
+        const reason = `deny tier: user rule "${deny.text}" (confirmed ${new Date(deny.at).toISOString()}) covers this call. A deny rule cannot be overridden by an allow rule, a grant, or a tier change.`
+        return { mode: 'deny', reason, provenance: 'user-instruction', displayReason: { en: reason } }
+      }
     }
 
     // 2. Network default-deny. An unlisted domain is not a grant, even if the
@@ -90,7 +120,17 @@ export class Policy {
       return { mode: 'auto', reason, provenance: grant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
-    // 4. Capability grant, checked against the capability THIS call needs — a
+    // 4. User allow rule — authority is the confirmed call, keyed on the action,
+    // never a glob. A deny rule has already been checked above and always wins.
+    if (this.rules !== null) {
+      const allow = this.rules.allowMatch(input.scope, input.ruleAction ?? input.fingerprint, input.commandPart ?? '')
+      if (allow !== undefined) {
+        const reason = `auto: user rule "${allow.text}" (confirmed ${new Date(allow.at).toISOString()}, scope ${allow.scope}) allows this action.`
+        return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
+      }
+    }
+
+    // 5. Capability grant, checked against the capability THIS call needs — a
     // tool-wide `read` grant must not auto-allow a destructive call.
     const needed = input.capability ?? capabilityFor(input.cls, input.host ?? null)
     const capGrant = this.capabilities.granted(input.tool, needed, input.scope)
@@ -99,7 +139,13 @@ export class Policy {
       return { mode: 'auto', reason, provenance: capGrant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
-    // 4. Class default.
+    // 6. Class default. `rule-write` can never be auto-allowed, whatever the table
+    //    says: the agent may propose a rule, only a confirmed call writes one.
+    if (input.cls === 'rule-write') {
+      const reason = 'rule-write: a rule is written only by a confirmed call. This class cannot be set to auto.'
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason } }
+    }
+
     const mode = this.table[input.cls] ?? 'ask'
     const reason = mode === 'auto'
       ? `auto: class "${input.cls}" is auto-allowed by the mode table.`
