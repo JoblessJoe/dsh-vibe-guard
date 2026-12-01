@@ -26,7 +26,6 @@ export const en: Record<string, string> = {
   'grant.source.user': 'user',
   'grant.source.approval': 'approval',
   'revoke': 'revoke',
-  'revoked': 'revoked',
   'revoke.failed': 'revoke failed',
   'empty.ledger': 'No decisions recorded yet.',
   'empty.grants': 'No active grants.',
@@ -60,7 +59,6 @@ export const de: Record<string, string> = {
   'grant.source.user': 'user',
   'grant.source.approval': 'approval',
   'revoke': 'widerrufen',
-  'revoked': 'widerrufen',
   'revoke.failed': 'Widerruf fehlgeschlagen',
   'empty.ledger': 'Noch keine Entscheidungen.',
   'empty.grants': 'Keine aktiven Grants.',
@@ -68,8 +66,6 @@ export const de: Record<string, string> = {
   'empty.allowlist': 'Keine Domains erlaubt.',
   'loading': 'Host-View wird gelesen…',
   'error': 'Die Host-View ist für diese Session nicht verfügbar.',
-  'classes.count': 'Klassen',
-  'session.current': 'aktuelle Ebene',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {

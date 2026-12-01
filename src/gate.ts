@@ -30,19 +30,8 @@ export interface GateExec {
 export type GateDecision =
   | { kind: 'allow' }
   | { kind: 'deny'; reason: string }
+  | { kind: 'cancel' }
   | { kind: 'ask'; reason?: string; displayReason?: Record<string, string> }
-
-/** Resolve a path and reject a symlinked root, matching how sandbox-policy does it. */
-export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
-  const expanded = p.startsWith('~') ? (home + p.slice(1)) : p
-  const abs = expanded.startsWith('/') ? expanded : `/${expanded}`
-  try {
-    if (lstatSync(abs).isSymbolicLink()) return realpathSync(abs)
-  } catch {
-    /* not present yet — resolve textually, which is what the deny check needs */
-  }
-  return abs
-}
 
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {

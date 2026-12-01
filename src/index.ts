@@ -186,5 +186,6 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
 }
 
 export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView }
-export { createGate, createAnswerer, resolvePath } from './gate.ts'
+export { createGate, createAnswerer } from './gate.ts'
+export { resolvePath } from './classifier.ts'
 export { VibeGuard } from './guard.ts'
