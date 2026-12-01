@@ -15,6 +15,9 @@ import type { Rule, RuleStore } from './rules.ts'
 
 export type Mode = 'auto' | 'ask' | 'deny'
 
+/** The agent-facing line on every blocked call: escalate, do not work around it. */
+export const ESCALATE_HINT = 'Blocked. Do not retry another way — escalate to the user (approval prompt, or ask for the access you need).'
+
 /** Per-class tri-state override, user-configurable. */
 export type ClassTable = Record<EffectClass, Mode>
 
@@ -38,6 +41,8 @@ export interface Resolution {
   provenance: Provenance
   /** Presentation text for the UI, distinct from the logged reason. */
   displayReason: Record<string, string>
+  /** What the agent must do next when the call is not allowed. */
+  hint?: string
 }
 
 export interface PolicyInput {
@@ -57,6 +62,8 @@ export interface PolicyInput {
   commandPart?: string
   /** True when the command could not be parsed (variables, substitution, a `-c` payload). */
   opaque?: boolean
+  /** True when every resolved path stays inside the workspace root. */
+  insideWorkspace?: boolean
 }
 
 export class Policy {
@@ -86,10 +93,15 @@ export class Policy {
    * permanent — nothing, including a later allow rule or a tier change, lifts it.
    */
   resolve(input: PolicyInput): Resolution {
-    // 1. Hard deny tier, never upgradable.
+    // 1. Hard deny tier, never upgradable. This is the only class that blocks
+    //    outright: a secrets path is not something the agent can escalate into, so
+    //    the hint tells it to stop and ask the user rather than retry another way.
     if (input.cls === 'secrets') {
       const reason = `deny tier: ${input.command} touches a secrets path. This class cannot be overridden by an allow rule, a grant, or a hook.`
-      return { mode: 'deny', reason, provenance: 'deny-tier', displayReason: { en: reason } }
+      return {
+        mode: 'deny', reason, provenance: 'deny-tier', displayReason: { en: reason },
+        hint: 'Blocked for good. Do not retry another way — ask the user to grant access to this path.',
+      }
     }
 
     // 2. User deny rules, permanent once written.
@@ -97,7 +109,10 @@ export class Policy {
       const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.host)
       if (deny !== undefined) {
         const reason = `deny tier: user rule "${deny.text}" (confirmed ${new Date(deny.at).toISOString()}) covers this call. A deny rule cannot be overridden by an allow rule, a grant, or a tier change.`
-        return { mode: 'deny', reason, provenance: 'user-instruction', displayReason: { en: reason } }
+        return {
+          mode: 'deny', reason, provenance: 'user-instruction', displayReason: { en: reason },
+          hint: 'Blocked for good. Do not retry another way — ask the user to revoke the rule if this should run.',
+        }
       }
     }
 
@@ -108,7 +123,7 @@ export class Policy {
       if (!this.network.allowed(input.scope, input.host)) {
         const alt = suggestedAlternative(input.command)
         const reason = `network: ${input.host} is not on this session's domain allowlist (default-deny). Sanctioned alternative: ${alt}`
-        return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason } }
+        return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
       }
       const grant = this.network.view(input.scope).find((g) => g.domain === normalizeHost(input.host))
       const reason = `auto: domain ${input.host} is on the session allowlist (granted ${new Date(grant?.grantedAt ?? 0).toISOString()} by ${grant?.source ?? 'user'}).`
@@ -149,17 +164,33 @@ export class Policy {
     //    string — but the class default alone cannot.
     if (input.opaque === true) {
       const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
-      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason } }
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
 
-    // 7. Class default. `rule-write` can never be auto-allowed, whatever the table
+    // 7. Destructive is scoped by where it lands. Deleting inside the workspace is
+    //    ordinary work the sandbox already covers, so `rm build/` runs. The same
+    //    command aimed at the home root, `/`, or anything outside the workspace is
+    //    escalation territory, not a silent block.
+    if (input.cls === 'destructive' && input.insideWorkspace === true) {
+      const reason = 'auto: destructive inside the workspace, which the sandbox already covers.'
+      return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
+    }
+
+    // 8. Class default. `rule-write` can never be auto-allowed, whatever the table
     //    says: the agent may propose a rule, only a confirmed call writes one.
     if (input.cls === 'rule-write') {
       const reason = 'rule-write: a rule is written only by a confirmed call. This class cannot be set to auto.'
-      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason } }
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
 
     const mode = this.table[input.cls] ?? 'ask'
+    // A class the user set to deny is not a wall: it becomes an escalation, so the
+    // user can still approve this one call. Only the secrets tier and a user deny
+    // rule block outright, and both say so in their hint.
+    if (mode === 'deny') {
+      const reason = `ask: class "${input.cls}" is set to deny, so this needs the user's decision.`
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
+    }
     // `exec` means "the parser cannot tell what this does". A command that reaches
     // the class default as `exec` has already been shown to stay inside the workspace
     // and touch no network, no secrets and nothing destructive — a stricter class
@@ -173,9 +204,7 @@ export class Policy {
     }
     const reason = mode === 'auto'
       ? `auto: class "${input.cls}" is auto-allowed by the mode table.`
-      : mode === 'deny'
-        ? `deny: class "${input.cls}" is set to deny.`
-        : `ask: class "${input.cls}" requires a decision.`
-    return { mode, reason, provenance: 'class-default', displayReason: { en: reason } }
+      : `ask: class "${input.cls}" requires a decision.`
+    return { mode, reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
   }
 }

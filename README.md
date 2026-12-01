@@ -41,13 +41,18 @@ Outcome precedence is fixed: **deny > trust ledger > class default**.
 | `exec` | **ask** for what cannot be parsed, **auto** for a parsed command that crosses no boundary | unknown binaries, variables, `bash -c` payloads; `npm test` runs without a prompt |
 | `outside-workspace` | **ask** | write outside the workspace, `cp`/`mv` targets outside, redirects outside |
 | `network` | **ask** | `curl`, `wget`, `nc`, `ssh`, `pip/npm install`, `git push/fetch/pull` |
-| `destructive` | **ask** | `rm`, `git reset --hard`, `git clean -fd`, `dd`, `mkfs`, `chmod -R`, `sudo` |
-| `secrets` | **deny** | `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, credential files |
+| `destructive` | **auto inside the workspace, ask outside it** | `rm`, `git reset --hard`, `git clean -fd`, `dd`, `mkfs`, `chmod -R`, `sudo` |
+| `secrets` | **deny — the only class that blocks outright** | `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, credential files |
 | `rule-write` | **ask, never auto** | the `vibe_guard_rule` tool itself — a rule is written only by a confirmed call |
 
 Per-class tri-state override (`auto` / `ask` / `deny`) is user-configurable, **but a
 class set to `auto` can never lift the secrets deny tier or a network domain that is
 not on the allowlist**, and `rule-write` can never be `auto` at all.
+
+A `deny` in the table is an **escalation**, not a wall: it resolves to `ask` so the user can
+still approve that one call. Only the secrets tier and a confirmed user deny rule block
+outright, and every blocked call carries an agent-facing hint — *"Blocked. Do not retry
+another way — escalate to the user"* — which rides in the tool error the model sees.
 
 Compound commands (`a && rm -rf x`) are split and classified per subcommand, taking the
 **strictest** result. Anything containing variables, command substitution, redirection,

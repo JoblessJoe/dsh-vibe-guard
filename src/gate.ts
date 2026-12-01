@@ -78,6 +78,7 @@ export function createGate(guard: VibeGuard) {
       ruleAction: isRule ? String(args.action ?? '') : call.fingerprint,
       commandPart: call.commandPart,
       opaque: call.opaque,
+      insideWorkspace: call.insideWorkspace,
     })
 
     const decision = {
@@ -94,7 +95,10 @@ export function createGate(guard: VibeGuard) {
     }
     guard.audit.record(decision)
 
-    if (resolution.mode === 'deny') return { kind: 'deny', reason: resolution.reason }
+    if (resolution.mode === 'deny') {
+      // The hint is what the agent sees: escalate to the user, do not work around it.
+      return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
+    }
     if (resolution.mode === 'auto') return next()
 
     // ask. Record the capability the call NEEDS as a pending request — not a
@@ -127,7 +131,7 @@ export function createGate(guard: VibeGuard) {
       }
     }
 
-    return { kind: 'ask', reason: resolution.reason, displayReason: resolution.displayReason }
+    return { kind: 'ask', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(), displayReason: resolution.displayReason }
   }
 }
 

@@ -56,8 +56,11 @@ test('secrets path denies even when a grant exists for the exact command', async
 test('the gate never answers an ask on the pipeline\'s behalf', async () => {
   const g = new VibeGuard()
   const gate = createGate(g)
-  const d = await gate(exec('bash', 'rm -rf build/'), allowNext)
+  // Destructive inside the workspace is ordinary work the sandbox covers, so use a
+  // target outside it to reach the ask path.
+  const d = await gate(exec('bash', 'rm -rf ../data'), allowNext)
   assert.equal(d.kind, 'ask', 'the pipeline resolves it; without an answerer it fails closed')
+  assert.ok(String(d.reason).includes('escalate'), 'the agent is told to escalate to the user')
 })
 
 test('answerer records the domain for the session on approval', async () => {
@@ -80,13 +83,13 @@ test('a one-shot approval is not a grant until N identical approvals', async () 
   const g = new VibeGuard()
   const gate = createGate(g)
   const answerer = createAnswerer(g)
-  const call = exec('bash', 'rm -rf build/')
+  const call = exec('bash', 'rm -rf ../data')
   const ask = await gate(call, allowNext)
   await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: ask.reason, agent: { session } }, async () => 'allowed-once')
   assert.equal(g.ledger.view('s1').grants.length, 0, 'allowed-once applies only to that request')
 
   for (let i = 0; i < PRIOR_APPROVALS_TO_AUTO; i++) {
-    const a = await gate(exec('bash', 'rm -rf build/', `c${2 + i}`), allowNext)
+    const a = await gate(exec('bash', 'rm -rf ../data', `c${2 + i}`), allowNext)
     await answerer({ id: `r${2 + i}`, callId: `c${2 + i}`, toolName: 'bash', reason: a.reason, agent: { session } }, async () => 'allowed-once')
   }
   assert.equal(g.ledger.view('s1').grants.length, 1, 'N identical prior approvals is the only downgrade path')

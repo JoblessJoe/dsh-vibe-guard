@@ -56,6 +56,8 @@ export interface ClassifiedCall {
   paths: string[]
   /** Hosts the call contacts. */
   hosts: string[]
+  /** True when every resolved path stays inside the workspace root. */
+  insideWorkspace: boolean
   /** True when the parser could not safely split the command. */
   opaque: boolean
   /** Human-readable one-line summary of what the command does. */
@@ -284,6 +286,7 @@ export function classify(
       paths: [p],
       hosts: [],
       opaque: false,
+      insideWorkspace: cls === 'workspace-write',
       summary: `${tool} ${p}`,
     }
   }
@@ -291,6 +294,7 @@ export function classify(
   const { parts, opaque: unparseable } = splitCommand(command)
   let opaque = unparseable
   let cls: EffectClass = 'read-only'
+  let insideWorkspace = true
   const paths: string[] = []
   const hosts: string[] = []
 
@@ -359,7 +363,10 @@ export function classify(
       }
       paths.push(p)
       if (isSecretPath(p, home)) cls = 'secrets'
-      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace') cls = stricter(cls, 'outside-workspace')
+      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace') {
+        cls = stricter(cls, 'outside-workspace')
+        insideWorkspace = false
+      }
     }
     for (const h of hostsIn(part)) {
       hosts.push(h)
@@ -377,7 +384,7 @@ export function classify(
       (paths.length > 0 ? ` @ ${[...new Set(paths)].sort().join(', ')}` : '') +
       (hosts.length > 0 ? ` -> ${[...new Set(hosts)].sort().join(', ')}` : '')
 
-  return { tool, cls, fingerprint, commandPart, parts, paths, hosts, opaque, summary: command.trim() || tool }
+  return { tool, cls, fingerprint, commandPart, parts, paths, hosts, opaque, insideWorkspace, summary: command.trim() || tool }
 }
 
 /** Class one resolved path against the workspace root. */

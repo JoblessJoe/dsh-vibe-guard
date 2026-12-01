@@ -42,6 +42,7 @@ function decide(h, tool, args, scope = 's1') {
     tool,
     command: call.summary,
     opaque: call.opaque,
+    insideWorkspace: call.insideWorkspace,
   }) }
 }
 
@@ -133,16 +134,18 @@ test('4. curl to a new domain asks once, then allows for the session', () => {
 // --- 5. "always allow" is scoped to the exact parsed command ------------
 test('5. "always allow" does not cover a different parsed command', () => {
   const h = harness()
-  const approved = decide(h, 'bash', { command: 'rm -rf build/' })
+  // Destructive inside the workspace is auto by the sandbox rule, so the grant path
+  // is tested on a target that still needs a decision.
+  const approved = decide(h, 'bash', { command: 'rm -rf ../data' })
   assert.equal(approved.call.cls, 'destructive')
   assert.equal(approved.resolution.mode, 'ask')
 
   // User clicks "always allow" for THIS parsed command.
   h.ledger.grant(approved.call.fingerprint, 's1', 'user')
-  assert.equal(decide(h, 'bash', { command: 'rm -rf build/' }).resolution.mode, 'auto')
+  assert.equal(decide(h, 'bash', { command: 'rm -rf ../data' }).resolution.mode, 'auto')
 
   // A different parsed command must still ask.
-  const different = decide(h, 'bash', { command: 'rm -rf ../data' })
+  const different = decide(h, 'bash', { command: 'rm -rf ../other' })
   assert.notEqual(different.call.fingerprint, approved.call.fingerprint)
   assert.equal(different.resolution.mode, 'ask', 'grant is the exact AST, not a glob')
 
@@ -160,10 +163,10 @@ test('5. "always allow" does not cover a different parsed command', () => {
 // --- compound commands --------------------------------------------------
 test('compound command takes the strictest class', () => {
   const h = harness()
-  const r = decide(h, 'bash', { command: 'ls && rm -rf build/' })
+  const r = decide(h, 'bash', { command: 'ls && rm -rf ../data' })
   assert.equal(r.call.parts.length, 2)
   assert.equal(r.call.cls, 'destructive')
-  assert.equal(r.resolution.mode, 'ask')
+  assert.equal(r.resolution.mode, 'ask', 'the strictest half decides the whole chain')
 
   const safe = decide(h, 'bash', { command: 'ls | grep x' })
   assert.equal(safe.call.cls, 'read-only')

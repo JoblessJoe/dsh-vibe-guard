@@ -47,6 +47,7 @@ function decide(h: ReturnType<typeof harness>, tool: string, args: unknown, scop
     command: call.summary,
     capability: capabilityFor(call.cls, call.paths[0] ?? call.hosts[0] ?? null),
     opaque: call.opaque,
+    insideWorkspace: call.insideWorkspace,
   }) }
 }
 
@@ -164,7 +165,7 @@ test('BUG-10: the gate records a pending request, not a grant, before any decisi
   const g = new VibeGuard()
   const gate = createGate(g)
   const session = { id: 's1', header: { cwd: WORKSPACE } }
-  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf build/' }, agent: { session } }, async () => ({ kind: 'allow' }))
+  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf ../data' }, agent: { session } }, async () => ({ kind: 'allow' }))
   assert.equal(d.kind, 'ask')
   assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
   assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
@@ -185,8 +186,8 @@ test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not
   const gate = createGate(g)
   const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'ls -la' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
   assert.equal(d.kind, 'allow')
-  const d2 = await gate({ name: 'bash', callId: 'c2', arguments: { command: 'rm -rf build/' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
-  assert.equal(d2.kind, 'ask', 'a non-auto class still asks; the approval policy resolves it')
+  const d2 = await gate({ name: 'bash', callId: 'c2', arguments: { command: 'rm -rf ../data' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
+  assert.equal(d2.kind, 'ask', 'destructive outside the workspace still asks; the approval policy resolves it')
 })
 
 // --- BUG-2: the tier route moves the two real knobs ------------------------
@@ -287,12 +288,43 @@ test('BUG-30: a parsed command that crosses no boundary runs without a prompt', 
 
   // A user-set exec mode always wins over the relaxation.
   const strict = harness({ ...DEFAULT_TABLE, exec: 'deny' })
-  assert.equal(strict.policy.resolve({
+  const strictRes = strict.policy.resolve({
     cls: 'exec', fingerprint: 'x', scope: 's1', host: null, tool: 'bash', command: 'npm test',
     opaque: false,
-  }).mode, 'deny', 'the relaxation never overrides an explicit user setting')
+  })
+  assert.equal(strictRes.mode, 'ask', 'an explicit deny becomes an escalation, not a silent block')
+  assert.ok(strictRes.hint !== undefined, 'the agent is told to escalate to the user')
 })
-// --- BUG-31: opaque must be consulted in the decision path, not just set ---
+// --- BUG-34: destructive is scoped by where it lands, deny is an escalation --
+test('BUG-34: rm inside the workspace runs, rm outside it escalates', () => {
+  const h = harness()
+  const inside = decide(h, 'bash', { command: 'rm -rf build/' })
+  assert.equal(inside.call.insideWorkspace, true)
+  assert.equal(inside.resolution.mode, 'auto', 'the sandbox already covers a workspace delete')
+
+  const outside = decide(h, 'bash', { command: 'rm -rf ../data' })
+  assert.equal(outside.call.insideWorkspace, false)
+  assert.equal(outside.resolution.mode, 'ask', 'a delete outside the workspace needs the user')
+  assert.ok(outside.resolution.hint !== undefined, 'the agent is told to escalate, not work around it')
+
+  // A class the user set to deny is an escalation, not a silent block.
+  const strict = harness({ ...DEFAULT_TABLE, destructive: 'deny' })
+  const r = strict.policy.resolve({
+    cls: 'destructive', fingerprint: 'x', scope: 's1', host: null, tool: 'bash', command: 'rm -rf ../data',
+    insideWorkspace: false,
+  })
+  assert.equal(r.mode, 'ask', 'the user can still approve this one call')
+  assert.ok(String(r.hint).includes('escalate'), 'the hint names the escalation path')
+
+  // The secrets tier is the one thing that blocks outright, and it says so.
+  const secrets = harness()
+  const s = secrets.policy.resolve({
+    cls: 'secrets', fingerprint: 'y', scope: 's1', host: null, tool: 'read', command: 'cat ~/.ssh/id_ed25519',
+    path: '/home/jo/.ssh/id_ed25519',
+  })
+  assert.equal(s.mode, 'deny', 'the deny tier is never an escalation')
+  assert.ok(String(s.hint).includes('Do not retry another way'), 'the hint closes the workaround path')
+})
 test('BUG-31: an unparseable command cannot auto-pass on a harmless class', () => {
   const h = harness()
   const echo = decide(h, 'bash', { command: 'echo $HOME' })
