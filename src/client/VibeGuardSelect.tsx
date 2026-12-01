@@ -6,7 +6,10 @@
  */
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { IconChevronDownOutlineRegular, Menu, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconChevronDownOutlineRegular, Menu, PermissionIconAutoReviewRegular, PermissionIconFullAccessRegular,
+  PermissionIconReadOnlyRegular, PermissionIconWorkspaceWriteRegular, RiskConfirmation,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -29,9 +32,48 @@ export type VibeGuardSelectProps =
   & InjectFace<VibeGuardSelectInjected>
   & PropsLocale<NS>
 
+const PRESET_KEYS: Record<string, string> = {
+  'read-only': 'preset.readOnly', 'workspace-write': 'preset.workspaceWrite', 'danger-full-access': 'preset.fullAccess',
+}
+const PRESET_EN: Record<string, string> = {
+  'read-only': 'Read Only', 'workspace-write': 'Workspace Write', 'danger-full-access': 'Full access',
+}
 const FULL_ACCESS = 'danger-full-access'
 const AUTO_REVIEW = 'auto'
 const TIER_PREFIX = 'vg:'
+const VG_ID = TIER_PREFIX + 'auto'
+
+/** Our shield, 16px like the host glyphs, in the Vibe Guard purples (not currentColor). */
+const VibeGuardGlyph = (): ReactNode => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" stroke="#7c3aed" strokeWidth="1.8" />
+    <path d="M8 12.5h2.2l1.3-2.6 1.6 4 1.2-2.4H16" stroke="#8b5cf6" strokeWidth="1.8" />
+  </svg>
+)
+
+const glyphs = new Map<string, ReactNode>([
+  ['read-only', <PermissionIconReadOnlyRegular />],
+  ['workspace-write', <PermissionIconWorkspaceWriteRegular />],
+  [FULL_ACCESS, <PermissionIconFullAccessRegular />],
+  [AUTO_REVIEW, <PermissionIconAutoReviewRegular />],
+  [VG_ID, <VibeGuardGlyph />],
+])
+
+// The host's own trigger styling (PermissionSelect.module.css), as one scoped sheet.
+const CSS = `
+.vg-trigger{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:220px;height:28px;padding:0 4px 0 8px;border:none;border-radius:var(--dsw-radius-sm);outline:none;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;font-weight:500;cursor:pointer}
+@media (hover:hover){.vg-trigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.vg-trigger:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
+.vg-trigger:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}
+.vg-icon{display:inline-flex;flex:0 0 auto}
+.vg-icon svg{width:14px;height:14px}
+.vg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vg-optlabel{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+.vg-badge{flex:none;color:var(--dsw-alias-label-tertiary);font-size:8px;line-height:10px;font-weight:500;letter-spacing:.2px}
+.vg-chevron{display:inline-flex;flex:0 0 auto;color:var(--dsw-alias-label-caption);transition:transform 120ms ease}
+.vg-chevron-open{transform:rotate(180deg)}
+@container (max-width:460px){.vg-trigger:has(.vg-icon) .vg-label{display:none}}
+`
 
 export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useProjection, useVibeGuard, t }: VibeGuardSelectProps): ReactNode {
   const selection = useProjection('permissions')
@@ -50,15 +92,39 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
   // Vibe Guard is on exactly when its tier is auto. The knobs it sets equal a host preset,
   // so the host's value can't tell us — the tier is the source of truth.
   const vgOn = view?.mode === 'auto'
-  const vgLabel = `${t('tab.title')} · ${t('tier.auto')}`
+  const labelOf = (o: HostOption): string => {
+    if (o.value === AUTO_REVIEW) return t('auto.label')
+    const key = PRESET_KEYS[o.value]
+    // Same rule as the host: a built-in preset keeps its product label unless the host renamed it.
+    if (key !== undefined && (o.name === o.value || o.name === PRESET_EN[o.value])) return t(key)
+    return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(o.name)
+      ? o.name.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : o.name
+  }
+  const vgLabel = t('tab.title')
+  const currentValue = vgOn ? VG_ID : hostValue
   const current = options.find(o => o.value === hostValue)
-  const label = vgOn ? vgLabel : current === undefined ? hostValue : current.name
+  const label = vgOn ? vgLabel : current === undefined ? hostValue : labelOf(current)
 
   const items: MenuEntry[] = [
-    ...options.filter(o => o.value !== 'custom').map(o => ({ id: o.value, label: o.name })),
-    { id: TIER_PREFIX + 'auto', label: vgLabel },
+    ...options.filter(o => o.value !== 'custom').map(o => {
+      const text = labelOf(o)
+      const icon = glyphs.get(o.value)
+      return {
+        id: o.value,
+        label: o.value === AUTO_REVIEW
+          ? (
+            <span className="vg-optlabel" aria-label={`${text} ${t('auto.badge')}`}>
+              <span className="vg-label">{text}</span>
+              <span className="vg-badge">{t('auto.badge')}</span>
+            </span>
+          )
+          : text,
+        ...icon === undefined ? {} : { icon },
+      }
+    }),
+    { id: VG_ID, label: vgLabel, icon: glyphs.get(VG_ID) },
   ]
-  const selectedId = vgOn ? TIER_PREFIX + 'auto' : hostValue
+  const selectedId = currentValue
 
   const run = (p: Promise<boolean>): void => {
     setBusy(true)
@@ -70,13 +136,16 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
   }
   const choose = (id: string): void => {
     setOpen(false)
-    if (id === selectedId) return
+    if (id === selectedId || (id === VG_ID && vgOn)) return
     if (id === FULL_ACCESS || id === AUTO_REVIEW) { setAck(false); setConfirm(id); return }
     apply(id)
   }
 
+  const auto = confirm === AUTO_REVIEW
+
   return (
     <>
+      <style>{CSS}</style>
       <Menu
         open={open}
         items={items}
@@ -88,29 +157,26 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
         anchor={
           <button
             type="button"
-            aria-label={label}
+            className="vg-trigger"
+            aria-label={t('mode', { name: label })}
             disabled={locked || busy}
             onClick={() => { setOpen(!open) }}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 4, height: 28, padding: '0 4px 0 8px',
-              border: 'none', borderRadius: 'var(--dsw-radius-sm)', background: 'transparent',
-              color: 'var(--dsw-alias-label-secondary)', fontSize: 13, fontWeight: 500, cursor: 'pointer',
-            }}
           >
-            <span>{label}</span>
-            <IconChevronDownOutlineRegular />
+            {glyphs.get(currentValue) !== undefined && <span className="vg-icon" aria-hidden>{glyphs.get(currentValue)}</span>}
+            <span className="vg-label">{label}</span>
+            <span className={open ? 'vg-chevron vg-chevron-open' : 'vg-chevron'} aria-hidden><IconChevronDownOutlineRegular /></span>
           </button>
         }
       />
       {confirm !== null && (
         <RiskConfirmation
           open
-          title={t('confirm.title')}
-          description={t('confirm.description')}
-          acknowledgeLabel={t('confirm.acknowledge')}
+          title={auto ? t('auto.confirm.title') : t('confirm.title')}
+          description={auto ? t('auto.confirm.description') : t('confirm.description')}
+          acknowledgeLabel={auto ? t('auto.confirm.acknowledge') : t('confirm.acknowledge')}
           cancelLabel={t('confirm.cancel')}
-          closeLabel={t('confirm.cancel')}
-          confirmLabel={t('confirm.enable')}
+          closeLabel={t('close')}
+          confirmLabel={auto ? t('auto.confirm.enable') : t('confirm.enable')}
           acknowledged={ack}
           disabled={locked}
           onAcknowledgedChange={setAck}
