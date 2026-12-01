@@ -27,14 +27,32 @@ function textOf(content: unknown): string {
 /** How many recent user messages are kept per session. */
 const KEEP = 50
 
+/** "research on the web", "look it up online", "web research", "search the internet" ... */
+const WEB_RESEARCH = /\b(research|look\s*up|search|google|find\s*out)\b[^.\n]{0,40}\b(web|online|internet)\b|\b(web|online|internet)\s+(research|search)\b/i
+
 export class UserTextTracker {
   private seen = new Map<string, string[]>()
+  /** Sessions whose LATEST user message asked for web research. */
+  private research = new Set<string>()
+
+  /** The user's last few typed messages: the reviewer's only authority. */
+  recent(sessionId: string, n = 5): string[] {
+    return (this.seen.get(sessionId) ?? []).slice(-n)
+  }
+
+  /** True while the user's latest message asked for web research (a new message resets it). */
+  webResearchActive(sessionId: string): boolean {
+    return this.research.has(sessionId)
+  }
 
   /** Record one user message. Only `source.kind === 'user'` is stored. */
   record(sessionId: string, message: UserMessageLike): void {
     if (message?.source?.kind !== 'user') return
     const text = textOf(message.content)
     if (text === '') return
+    // Authority comes only from the user's own words, and only the latest message counts.
+    if (WEB_RESEARCH.test(text)) this.research.add(sessionId)
+    else this.research.delete(sessionId)
     const list = this.seen.get(sessionId) ?? []
     list.push(text)
     if (list.length > KEEP) list.shift()

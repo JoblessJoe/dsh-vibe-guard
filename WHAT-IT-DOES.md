@@ -1,0 +1,65 @@
+# Vibe Guard — what it actually does (as built, 2026-12-02)
+
+A policy layer that runs on every tool call, before it executes. No model is involved in the decision.
+
+## Decision path (per call)
+1. **Classify** the full command (never a prefix match): `read-only`, `workspace-write`, `exec`,
+   `outside-workspace`, `network`, `destructive`, `secrets`, `rule-write`. Compound commands take the strictest class.
+2. **Secrets deny tier first.** `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, token/credential files → blocked outright.
+   No allow rule, grant or tier change can lift it.
+3. **User deny rules** (confirmed via `vibe_guard_rule`) → blocked, permanent until the user revokes.
+4. **Network:** default-deny. First use of a domain asks; an approved domain is allowed for the session.
+5. **Trust ledger / grants:** a grant is the exact parsed command + resolved target (not a glob), with expiry.
+6. **Class default:** auto / ask / deny from the table. A table `deny` becomes an ask (escalation), not a wall.
+7. **No answerer for an ask → fails closed (denied).** Every blocked call tells the agent "escalate to the user".
+
+## Defaults — "steer" posture (updated 2026-12-02)
+Goal: less asking than Workspace Write, insurance against small-model blunders (not an adversary).
+- Auto: read-only, workspace writes, `exec`, `ssh`, and (after one pause) network / outside-workspace / destructive.
+- **Pause once:** the first soft-class call is denied with an agent-speak SAFETY CHECK ("automatic flag from the Vibe Guard
+  plugin, not from the user", suggests `ask_user_question`). The identical retry runs.
+- **Catastrophic** (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…) never passes on retry:
+  reviewer verdict, then you.
+- **Secrets:** hard deny (`~/.ssh`, `~/.aws`, browser profiles…). `.env` may be used or piped, not displayed.
+  Lifted only by `vibe_guard_escalate` after you approve.
+- **Sandbox escalation:** a call with `sandbox_permissions=danger-full-access` is denied with "re-run without it" (the host
+  prompt would freeze unattended runs; Vibe Guard covers the risk itself). Not applied in strict posture.
+
+## Dropdown tiers
+- `auto` = steer table. `ask` = strict table (ask at every boundary). `deny` = steer table + approval policy `never`.
+- The dropdown moves the real knobs: `setApprovalPolicy` and `setSandboxMode('workspace-write')`.
+
+## Web research phrase (new)
+- If your **latest message** says things like "pls research in the web for X", plain `curl`/`wget` fetches
+  (optionally piped into `head`/`grep`/`jq`) run without a prompt **for that turn only**.
+- Not covered: uploads/POST, `curl | sh`, ssh, git push, installs. Secrets and deny rules still win.
+- Only your own typed words count; text from files or web pages cannot trigger it. The next message resets it.
+
+## Reflect + escalate (new)
+- **Soft blocks** (network, outside-workspace, destructive-outside) bounce once: "is this needed, is there a safer way?".
+  The agent can drop it, or call `vibe_guard_justify`. A separate short model call (agent's own model) sees ONLY your
+  typed messages, the command and the reason, and answers allow | ask. `allow` = one retry passes; otherwise you are asked.
+- **Hard blocks** (secrets) stay blocked. The agent can call `vibe_guard_escalate`: always a prompt to you; your approval
+  lets that exact command run once. A deny rule you wrote can never be escalated past.
+- Reviewer failure or odd output = ask you. Justify matches bash commands only (path tools skip the bounce).
+
+## Trust memory
+- Append-only ledger; the agent cannot write it. Only user evidence adds a grant: a click, an explicit instruction,
+  or 3 identical approvals. Revoke from the tab.
+- User rules persist in `~/.dsh/vibe-guard-rules.jsonl` (allow / deny / never-read, session or project scope).
+  A rule can only be created by a confirmed call and only from text the user typed.
+- The ledger, grants and audit are **in memory only** (lost on restart). Rules persist.
+
+## Tools it adds
+`vibe_guard_status` (read state), `vibe_guard_rule` (propose a rule; always asks, never auto).
+
+## UI
+- Right-sidebar **Vibe Guard tab**: tier switch, ledger, grants, rules, deny-list, domain allowlist, decision log, revoke.
+- Chat-box **access dropdown** (new today): host levels + Vibe Guard `auto / ask / deny` in one menu.
+- A tier switch moves the two real knobs (`workspace-write` + approval policy). No fake preset is registered.
+
+## Known limits
+- Policy fence, not an OS egress proxy: `nc`, a Python socket, or any binary that opens its own socket is not caught.
+- Terminal sessions, subagent creation, model calls and MCP tools that skip `tools/pre-execute` are outside the fence.
+- Not implemented: plan/goal alignment as user authority; persistent ledger/audit; OS-level network proxy.
+- Stock `dsh headless` currently crashes on startup ("format v4 message requires a producer-owned source kind"), so tests run through dsh-web.

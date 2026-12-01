@@ -8,20 +8,21 @@
  * assert the two invariants that must hold through the API: the deny tier cannot
  * be lifted by a tier change, and there is no route that adds a grant.
  */
+import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { VibeGuard } from '../src/guard.ts'
 import { buildRoutes } from '../src/routes.ts'
 
-const routes = buildRoutes(new VibeGuard())
+const routes = buildRoutes(new VibeGuard(STRICT_TABLE))
 const route = (path: string) => routes.find((r) => r.path.endsWith(path))!
 
 const post = (path: string, body: unknown) =>
   new Request(`http://x/api/dsh-vibe-guard/${path}`, { method: 'POST', body: JSON.stringify(body) })
 
 test('a tier change never lifts the secrets deny tier', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const r = buildRoutes(g)
   const res = await r.find((x) => x.path.endsWith('tier'))!.handle(post('tier', { tier: 'auto' }))
   const body = await res.json()
@@ -43,7 +44,7 @@ test('there is no route that adds a grant — only revoke', async () => {
 })
 
 test('revoke is a user action and reports what it removed', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   g.ledger.grant('bash:rm -rf build/', 's1', 'user')
   const res = await buildRoutes(g).find((r) => r.path.endsWith('revoke'))!.handle(post('revoke', { session: 's1', fingerprint: 'bash:rm -rf build/' }))
   const body = await res.json()
@@ -55,7 +56,7 @@ test('revoke is a user action and reports what it removed', async () => {
 })
 
 test('state and decisions are readable per session', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const r = buildRoutes(g)
   g.ledger.grant('bash:ls', 's1', 'user')
   const state = await (await r.find((x) => x.path.endsWith('state'))!.handle(new Request('http://x/api/dsh-vibe-guard/state?session=s1'))).json()

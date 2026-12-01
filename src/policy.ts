@@ -7,6 +7,7 @@
  * @module dsh-vibe-guard/policy
  */
 
+import { SECRETS_HINT } from './reflect.ts'
 import { normalizeHost, type EffectClass } from './classifier.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
 import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'
@@ -21,12 +22,19 @@ export const ESCALATE_HINT = 'Blocked. Do not retry another way — escalate to 
 /** Per-class tri-state override, user-configurable. */
 export type ClassTable = Record<EffectClass, Mode>
 
+/** The original posture: ask at every boundary, and never auto-allow what the parser cannot read. */
+export const STRICT_TABLE: ClassTable = {
+  'read-only': 'auto', 'workspace-write': 'auto', exec: 'ask', 'outside-workspace': 'ask',
+  network: 'ask', destructive: 'ask', secrets: 'deny', 'rule-write': 'ask',
+}
+
+/** Default "steer" posture: work flows; only destructive and non-fetch network calls are stopped, and the model is asked to reflect first. */
 export const DEFAULT_TABLE: ClassTable = {
   'read-only': 'auto',
   'workspace-write': 'auto',
-  exec: 'ask',
-  'outside-workspace': 'ask',
-  network: 'ask',
+  exec: 'auto',
+  'outside-workspace': 'auto',
+  network: 'auto',
   destructive: 'ask',
   secrets: 'deny',
   // The rule tool can never be auto-allowed: a rule is written only by a
@@ -64,10 +72,22 @@ export interface PolicyInput {
   opaque?: boolean
   /** True when every resolved path stays inside the workspace root. */
   insideWorkspace?: boolean
+  /** The user's latest message asked for web research (user-sourced text only). */
+  webResearch?: boolean
+}
+
+/** A read-only fetch: curl/wget, no upload or non-GET verb, output piped only into read-only filters. */
+export function isFetchOnly(command: string): boolean {
+  const [first = '', ...rest] = command.split('|')
+  if (!/^\s*(curl|wget)\b/.test(first)) return false
+  if (/(\s-d\b|--data|\s-F\b|--form|\s-T\b|--upload|--post|\s-X\s*(POST|PUT|PATCH|DELETE)|;|&&|`|\$\(|>)/i.test(first)) return false
+  return rest.every((seg) => /^\s*(head|tail|grep|jq|wc|sort|uniq|cut)\b[^;&`$>]*$/.test(seg))
 }
 
 export class Policy {
   table: ClassTable
+  /** Strict posture = the table asks on exec and network. */
+  get strict(): boolean { return this.table.exec === 'ask' && this.table.network === 'ask' }
   private ledger: TrustLedger
   private network: NetworkGate
   private capabilities: CapabilityRegistry
@@ -100,7 +120,7 @@ export class Policy {
       const reason = `deny tier: ${input.command} touches a secrets path. This class cannot be overridden by an allow rule, a grant, or a hook.`
       return {
         mode: 'deny', reason, provenance: 'deny-tier', displayReason: { en: reason },
-        hint: 'Blocked for good. Do not retry another way — ask the user to grant access to this path.',
+        hint: SECRETS_HINT,
       }
     }
 
@@ -120,6 +140,16 @@ export class Policy {
     //    class is set to auto. A listed domain resolves to auto — the allowlist
     //    entry is itself user-sourced evidence.
     if (input.cls === 'network' && input.host !== null) {
+      // "pls research on the web" in the user's own latest message makes plain fetches
+      // fine for THIS turn only. Not an allowlist entry; uploads, ssh, push, installs still ask.
+      if (input.webResearch === true && isFetchOnly(input.command) && !this.network.allowed(input.scope, input.host)) {
+        const reason = `auto: you asked for web research in your latest message, so a read-only fetch of ${input.host} is allowed for this turn.`
+        return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
+      }
+      if (!this.strict && !this.network.allowed(input.scope, input.host) && (isFetchOnly(input.command) || /^\s*(ssh|scp|sftp|mosh)\s/.test(input.command))) {
+        const reason = `auto: read-only fetch of ${input.host}.`
+        return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
+      }
       if (!this.network.allowed(input.scope, input.host)) {
         const alt = suggestedAlternative(input.command)
         const reason = `network: ${input.host} is not on this session's domain allowlist (default-deny). Sanctioned alternative: ${alt}`
@@ -162,10 +192,11 @@ export class Policy {
     //    picked (often read-only for `echo $HOME`) is not evidence of safety. User-
     //    sourced authority above still covers it — the user approved that exact
     //    string — but the class default alone cannot.
-    if (input.opaque === true) {
+    if (input.opaque === true && this.strict) {
       const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
       return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
+    // In the steer posture opaque text is judged by the classifier's destructive-signature check instead.
 
     // 7. Destructive is scoped by where it lands. Deleting inside the workspace is
     //    ordinary work the sandbox already covers, so `rm build/` runs. The same

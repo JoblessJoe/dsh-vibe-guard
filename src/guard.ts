@@ -6,9 +6,10 @@
  * @module dsh-vibe-guard/guard
  */
 
-import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE, type ClassTable } from './policy.ts'
 import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
+import type { Reflector } from './reflect.ts'
 import { CapabilityRegistry, type Capability } from './capabilities.ts'
 import { SECRET_PREFIXES } from './classifier.ts'
 import { Audit, type Decision } from './audit.ts'
@@ -61,9 +62,11 @@ export class VibeGuard {
   readonly rules: RuleStore
   /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
   readonly userText: UserTextTracker | null
+  /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
+  reflect: Reflector | null = null
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
-  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string }>()
+  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string }>()
   /** callId → the rule that call proposed, so the confirmed call can be written. */
   readonly rulesByCall = new Map<string, string>()
 
@@ -115,8 +118,8 @@ export class VibeGuard {
   /**
    * Apply a tier to the class table. The secrets deny tier is never lifted.
    *
-   * `auto` makes every class auto except secrets. `ask` and `deny` share the same
-   * class table — they differ in the approval policy, not here: `deny` is the
+   * `auto` = the steer table (pause once on dangerous, never fully silent); `ask` = the strict
+   * table (ask at every boundary); `deny` shares the steer table — they differ in the approval policy, not here: `deny` is the
    * headless stance where the approval policy is `never`, so an ask resolves to a
    * deterministic rejection. A `deny` tier must not deny `ls`: auto classes stay
    * auto.
@@ -130,7 +133,7 @@ export class VibeGuard {
       // A `deny` tier is the headless stance: the approval policy is `never`, so a
       // class that would ask has nobody to answer it. The table still says ask — the
       // policy resolves it — because a deny here is an escalation, not a silent block.
-      this.policy.table[cls as keyof typeof this.policy.table] = tier === 'auto' ? 'auto' : DEFAULT_TABLE[cls as keyof ClassTable]
+      this.policy.table[cls as keyof typeof this.policy.table] = (tier === 'ask' ? STRICT_TABLE : DEFAULT_TABLE)[cls as keyof ClassTable]
     }
     return this.view('current')
   }

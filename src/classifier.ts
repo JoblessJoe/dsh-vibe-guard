@@ -9,8 +9,8 @@
  * @module dsh-vibe-guard/classifier
  */
 
-import { lstatSync, readlinkSync } from 'node:fs'
-import { dirname, resolve as pathResolve } from 'node:path'
+import { existsSync, lstatSync, readlinkSync } from 'node:fs'
+import { dirname, normalize, resolve as pathResolve } from 'node:path'
 
 export type EffectClass =
   | 'read-only'
@@ -64,6 +64,22 @@ export interface ClassifiedCall {
   summary: string
 }
 
+const DANGER_TEXT = /\brm\s+(-\w+\s+)*-\w*[rf]|rmtree|os\.(remove|unlink|rmdir)|unlink\(|\bdd\s+if=|\bmkfs|git\s+push\b[^|;&]*(--force|\s-f\b)|git\s+reset\s+--hard|git\s+clean\s+-\w*f|git\s+checkout\s+(--\s+)?\.(\s|$)|git\s+branch\s+-D|\bDROP\s+(TABLE|DATABASE|SCHEMA)|\bTRUNCATE\b|\bDELETE\s+FROM\b(?![^;]*\bWHERE\b)|\b(chmod|chown)\s+-R|\bkill\s+-9|\bpkill\b|\bkillall\b|dropdb|docker\s+(system\s+prune|volume\s+(rm|prune)|rm\s+-f)|systemctl\s+(stop|disable|mask)|\b(shutdown|reboot)\b|\|\s*(sudo\s+)?(ba|z)?sh\b|\bsudo\b/i
+/** Commands that print file contents into the model's context. */
+const DISPLAY = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'egrep', 'fgrep', 'sed', 'awk', 'cut', 'nl', 'tac', 'od', 'xxd', 'hexdump', 'strings', 'base64', 'sort', 'uniq', 'tr', 'column', 'jq', 'diff', 'cmp', 'comm', 'paste', 'join'])
+/** A `.env` may be used and piped, not displayed: values masked, only counted/tested, or fed into another program. */
+function dotenvUsable(cmd: string, part: string, command: string): boolean {
+  if (!DISPLAY.has(cmd)) return true // source, docker --env-file, ls, cp, test, node --env-file, ...
+  if (/\s-\w*[qc]\w*(\s|$)/.test(part) && (cmd === 'grep' || cmd === 'rg')) return true // existence / count only
+  if (/(cut\s+-d\s*=?\s*['"]?=?['"]?\s*-f\s*1|sed\s+(-E\s+|-r\s+)?['"]s(.)[^'"]*=[^'"]*\2=?<?[\w*]*>?\2|awk\s+-F\s*['"]?=['"]?\s+'\{\s*print\s+\$1\s*\}'|\|\s*wc\b)/.test(command)) return true
+  return /\.env\S*\s*\|\s*(xargs|docker|podman|psql|mysql|env|sh|bash|source|tee|kubectl|gh|vercel|fly|heroku)\b/.test(command) // piped into a consumer, not printed
+}
+
+const SYSTEM_DIR = /^\/(etc|usr|boot|bin|sbin|lib|lib64|var\/lib|sys|proc|root)(\/|$)/
+const DOCKER_DESTRUCTIVE = /^\s*(sudo\s+)?docker\s+(system\s+prune|volume\s+(rm|prune)|rm\s+-\w*f|image\s+prune|container\s+prune|network\s+prune)/
+const PATTERN_CMDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'jq'])
+const DATA_FLAG = /^(-d|--data(-raw|-binary|-urlencode)?|-H|--header|-X|--request|-m|--max-time|-A|--user-agent|-w|-e|--regexp)$/
+
 /** Commands whose sole effect is reading. */
 const READ_ONLY = new Set([
   'ls', 'cat', 'grep', 'rg', 'head', 'tail', 'wc', 'pwd', 'whoami', 'id',
@@ -73,7 +89,19 @@ const READ_ONLY = new Set([
   'xxd', 'hexdump', 'od', 'base64', 'md5sum', 'sha1sum', 'sha256sum',
   'less', 'more', 'zcat', 'gunzip', 'tar', 'unzip', 'strings', 'column',
   'awk', 'sed', 'bc', 'node', 'python', 'python3', 'deno', 'bun',
+  'diff', 'cmp', 'comm', 'nl', 'tac', 'rev', 'paste', 'join',
+  // shell no-ops: `cd` only moves where later relative paths resolve (tracked per command below)
+  'cd', 'pushd', 'popd', 'true', 'false', 'test', '[', 'sleep', 'hostname', 'export', 'wait', 'history',
 ])
+
+/** Shell grammar words that precede or close a command: `do rm x` is the command `rm x`. */
+const LEAD = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'time'])
+const CLOSERS = new Set(['done', 'fi', 'esac', '}', ')', ';;', 'for', 'case', 'in'])
+function commandWords(part: string): string[] {
+  const w = words(part)
+  while (w.length && (LEAD.has(w[0]) || /^[A-Za-z_]\w*=[^$`]*$/.test(w[0]))) w.shift()
+  return w.length && CLOSERS.has(w[0]) && w[0] !== 'for' && w[0] !== 'case' ? [] : w
+}
 
 /** Write commands that are safe when every target is inside the workspace. */
 const WRITE_COMMANDS = new Set([
@@ -127,7 +155,26 @@ const TOOLCHAIN = new Set([
 /** Read-only git subcommands. */
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'remote'])
 /** Git subcommands that destroy local state. */
+const PRIVILEGE = new Set(['sudo', 'su', 'doas', 'pkexec'])
+/** Commands that act on processes/services, not on paths: their arguments are names, so "inside the workspace" is meaningless. */
+const SERVICE = new Set(['kill', 'pkill', 'killall', 'systemctl', 'service', 'launchctl', 'docker', 'podman'])
+const SERVICE_READ_SUB = new Set(['status', 'ps', 'images', 'logs', 'list-units', 'list-unit-files', 'show', 'is-active', 'is-enabled', 'inspect', 'version', 'info'])
+/** `python -m X` runs a module the parser cannot see; these are the plain dev tools. */
+const SAFE_MODULES = new Set(['pytest', 'unittest', 'json.tool', 'compileall', 'py_compile', 'black', 'ruff', 'mypy', 'flake8', 'venv'])
 const GIT_DESTRUCTIVE = new Set(['reset', 'clean', 'rebase', 'gc', 'filter-branch'])
+
+/** `$?` is the last exit code: it cannot smuggle a command or a path, so it is not opaque. */
+function isExitStatus(command: string, i: number): boolean {
+  return command[i + 1] === '?'
+}
+
+/**
+ * `${PIPESTATUS[n]}` is an exit code, like `$?`. Other variables stay opaque: `echo $API_KEY`
+ * would print an environment secret into the agent's context (BUG-31).
+ */
+function isExitStatus2(command: string, i: number): boolean {
+  return /^\$\{PIPESTATUS\[\d+\]\}/.test(command.slice(i))
+}
 
 /**
  * Split a command string into subcommands. Returns one opaque unit when the
@@ -143,12 +190,12 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
     const ch = command[i]
     if (quote !== null) {
       if (ch === quote) quote = null
-      else if (quote === '"' && (ch === '$' || ch === '`')) opaque = true
+      else if (quote === '"' && ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`')) opaque = true
       current += ch
       continue
     }
     if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
-    if (ch === '$' || ch === '`') { opaque = true; current += ch; continue }
+    if ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`') { opaque = true; current += ch; continue }
     if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
       const next = command[i + 1] ?? ''
       const prev = command[i - 1] ?? ''
@@ -245,7 +292,7 @@ function hostsIn(part: string): string[] {
       }
     }
   }
-  return [...new Set(out)]
+  return [...new Set(out)].filter((h) => !/^(localhost|127\.0\.0\.1|\[?::1\]?)$/.test(h)) // loopback is a local service, not the network
 }
 
 /** Normalize a host to the grant key: lowercase, no port, no path, no trailing dot. */
@@ -276,7 +323,9 @@ export function classify(
     // A relative tool path resolves against the workspace root, exactly like a
     // bash argument — otherwise `write reports/a.md` is misread as outside-workspace.
     const p = resolvePath(resolveRelative(directPath, workspaceRoot), home)
-    const cls = classifyPath(p, workspaceRoot)
+    let cls = classifyPath(p, workspaceRoot)
+    // Reading outside the workspace is what Workspace Write allows too; secrets stay denied (classifyPath).
+    if (tool === 'read' && cls === 'outside-workspace') cls = 'read-only'
     return {
       tool,
       cls,
@@ -295,6 +344,7 @@ export function classify(
   let opaque = unparseable
   let cls: EffectClass = 'read-only'
   let insideWorkspace = true
+  let cwd = workspaceRoot // moved by `cd` within this one command
   const paths: string[] = []
   const hosts: string[] = []
 
@@ -302,9 +352,16 @@ export function classify(
   if (tool === RULE_TOOL) cls = 'rule-write'
 
   for (const part of parts) {
-    const argv = words(part)
+    const argv = commandWords(part)
     const cmd = argv[0] ?? ''
+    if (!cmd) continue // a bare grammar word (`done`, `fi`)
+    if (DOCKER_DESTRUCTIVE.test(part)) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
+    if (cmd === 'cd' || cmd === 'pushd') {
+      const dest = argv.slice(1).find((a) => !a.startsWith('-'))
+      if (dest) cwd = resolvePath(resolveRelative(dest, cwd), home)
+    }
     const targets = [...redirectTargets(part)]
+    let partPaths = 0
 
     // A redirect is a write regardless of which command produced it — `echo hi >
     // out.txt` writes out.txt even though echo itself is read-only.
@@ -312,25 +369,40 @@ export function classify(
 
     if (cmd === 'git') {
       const sub = argv[1] ?? ''
-      if (GIT_DESTRUCTIVE.has(sub) || argv.includes('--hard') || argv.includes('-fd')) cls = stricter(cls, 'destructive')
+      if (GIT_DESTRUCTIVE.has(sub) || argv.includes('--hard') || argv.includes('-fd')) { cls = stricter(cls, 'destructive'); insideWorkspace = false } // uncommitted work is not recoverable
+      else if ((sub === 'fetch' || sub === 'pull') && !argv.slice(2).some((a) => /[:@\/]/.test(a) && !a.startsWith('-'))) cls = stricter(cls, 'workspace-write') // a configured remote name, no URL
       else if (sub === 'push' || sub === 'fetch' || sub === 'pull' || sub === 'clone') cls = stricter(cls, 'network')
       else if (sub === 'config' && (argv.includes('--global') || argv.includes('--system'))) cls = stricter(cls, 'outside-workspace')
       else if (!GIT_READ.has(sub)) cls = stricter(cls, 'workspace-write')
+    } else if (cmd === 'find' && argv.some((a) => ['-delete', '-exec', '-execdir', '-ok'].includes(a))) {
+      cls = stricter(cls, 'destructive') // paths decide inside/outside below
     } else if (DESTRUCTIVE.has(cmd)) {
       cls = stricter(cls, 'destructive')
+      if (PRIVILEGE.has(cmd)) insideWorkspace = false // sudo/su act on the system, not on a path
+      if (SERVICE.has(cmd) && !(argv.length > 1 && SERVICE_READ_SUB.has(argv.find((a, i) => i > 0 && !a.startsWith('-')) ?? ''))) insideWorkspace = false
     } else if (INTERPRETERS.has(cmd)) {
       // A `-c` / `-e` payload is code this parser cannot see into. The command name is
       // known, but the effect is not, so the call counts as unparseable and stays ask:
       // `bash -c "rm -rf /"` must not auto-pass just because `bash` is a known name.
       if (argv.includes('-c') || argv.includes('-e')) opaque = true
+      const mod = argv[argv.indexOf('-m') + 1]
+      if (argv.includes('-m') && !SAFE_MODULES.has(mod ?? '')) opaque = true // `python -m http.server` serves the cwd
+      // `... | sh` / `... | python`: the interpreter reads its program from stdin, which is unseen code.
+      if (parts.indexOf(part) > 0 && argv.slice(1).filter((a) => !a.startsWith('-')).length === 0) opaque = true
       cls = stricter(cls, 'exec')
     } else if (NETWORK.has(cmd)) {
-      if (PACKAGE_MANAGERS.has(cmd)) {
+      if (['npx', 'bunx', 'uvx', 'pipx'].includes(cmd)) {
+        const pkg = argv.slice(1).find((a) => !a.startsWith('-')) ?? ''
+        // a binary already installed in the project is a local run; anything else is fetched from the network and executed
+        cls = stricter(cls, existsSync(pathResolve(workspaceRoot, 'node_modules/.bin', pkg)) ? 'exec' : 'network')
+      } else if (PACKAGE_MANAGERS.has(cmd)) {
         const sub = argv[1] ?? ''
         // `npm` with no subcommand, or a resolving subcommand, is network; a local
         // runner (`npm test`, `npm run lint`) is not.
         if (sub === '' || RESOLVES_PACKAGES.has(sub)) cls = stricter(cls, 'network')
         else cls = stricter(cls, 'exec')
+      } else if (/\b(localhost|127\.0\.0\.1|\[::1\])\b/.test(part) && hostsIn(part).length === 0) {
+        cls = stricter(cls, 'exec') // loopback only: a local service, not the network
       } else {
         cls = stricter(cls, 'network')
       }
@@ -348,31 +420,45 @@ export function classify(
     // workspace root before classifying — `cp x ../../etc/y` is not a
     // workspace write, and skipping relative arguments is the most common way
     // a sandbox escape actually happens.
-    for (const raw of [...argv.slice(1), ...targets]) {
+    const operands = [...argv.slice(1), ...targets]
+    const firstPositional = operands.find((a) => !a.startsWith('-'))
+    for (const [oi, raw0] of operands.entries()) {
+      const raw = /^(?:of|if)=./.test(raw0) ? raw0.slice(raw0.indexOf('=') + 1) : raw0
       if (raw.startsWith('-')) continue
       if (isRedirectToken(raw)) continue // already handled as a redirect target, not a file argument
       if (isStandardSink(raw)) continue // `> /dev/null` splits into two words in words()
-      const p = resolvePath(resolveRelative(raw, workspaceRoot), home)
+      const p = resolvePath(resolveRelative(raw, cwd), home)
       // A secrets filename is a secrets path wherever it lives, including relative
       // to the workspace — `cat .env` must not read-only-pass.
       const base = raw.split('/').pop() ?? ''
-      if (matchesSecretName(base)) {
+      // `grep credentials src`, `curl -d '{"max_tokens":1}'` and `--data x` carry words, not files.
+      const pattern = PATTERN_CMDS.has(cmd) && raw0 === firstPositional && !argv.some((a) => a === '-e' || a === '-f' || a.startsWith('--regexp'))
+      const loose = !pattern && !DATA_FLAG.test(operands[oi - 1] ?? '') && /^[\w.@%+=:,~\/-]+$/.test(raw) && (raw.includes('/') || /\.\w+$/.test(raw))
+      if (matchesSecretName(base, loose) && !(/^(\.env|[\w-]+\.env)/.test(base) && dotenvUsable(cmd, part, command))) {
         cls = 'secrets'
         paths.push(p)
         continue
       }
-      paths.push(p)
-      if (isSecretPath(p, home)) cls = 'secrets'
-      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace') {
+      paths.push(p); partPaths++
+      // Writing into system directories is never ordinary project work.
+      if (SYSTEM_DIR.test(p) && (targets.includes(raw0) || WRITE_COMMANDS.has(cmd) || DESTRUCTIVE.has(cmd) || inPlaceWrite(part))) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
+      if (cls === 'destructive' && /(^|\/)\.git(\/|$)/.test(p)) insideWorkspace = false // deleting the repo's own history
+      if (isSecretPath(p, home, loose) && !(/^(\.env|[\w-]+\.env)/.test(base) && dotenvUsable(cmd, part, command))) cls = 'secrets'
+      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace' && !(READ_ONLY.has(cmd) && !targets.includes(raw0) && cmd !== 'find' && cmd !== 'tar' && !inPlaceWrite(part))) {
         cls = stricter(cls, 'outside-workspace')
         insideWorkspace = false
       }
     }
+    if ((DESTRUCTIVE.has(cmd) || SERVICE.has(cmd)) && partPaths === 0) insideWorkspace = false
     for (const h of hostsIn(part)) {
       hosts.push(h)
       if (cls !== 'secrets') cls = stricter(cls, 'network')
     }
   }
+
+  // Unreadable code (heredocs, `-c`, substitutions) is judged by what its text says it does, not blocked for being unreadable.
+  if (opaque && cls !== 'secrets' && DANGER_TEXT.test(command)) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
+  if (cls === 'destructive' && paths.length === 0) insideWorkspace = false // nothing proves it stays inside
 
   // Fingerprint = normalized AST + resolved targets (PLAN §4.5). Without the
   // resolved target, a grant for `cp a b` carries over when `b` resolves
@@ -409,31 +495,36 @@ function stricter(a: EffectClass, b: EffectClass): EffectClass {
 export const SECRET_PREFIXES = [
   '/.ssh', '/.gnupg', '/.aws', '/.config/gh', '/.config/gcloud',
   '/.docker/config.json', '/.npmrc', '/.netrc', '/.git-credentials',
-  '/.config/nanokvm.env', '/.dsh/secrets',
+  '/.dsh/secrets',
   '/Library/Application Support/Google/Chrome',
   '/AppData/Local/Google/Chrome',
   '/.config/google-chrome', '/.mozilla', '/.config/browser',
+  '/.kube', '/.azure', '/.pgpass', '/.config/rclone', '/.config/chromium', '/.config/BraveSoftware',
+  '/etc/shadow', '/etc/gshadow', '/etc/sudoers',
 ]
 
 /** Filename patterns that are secrets wherever they live. */
+// Strict: unmistakable secret files. `.env.example`-style templates hold no secrets; `process.env.X` is code, not a file.
 export const SECRET_PATTERNS = [
-  /\.env(\.|$)/, /\.(key|pem|p12|pfx|crt)$/i, /^id_(rsa|ed25519|ecdsa)/,
-  /credentials/i, /secrets/i, /token/i, /apikey/i, /api[_-]?key/i,
+  /^(\.env(\.(?!example$|sample$|template$|dist$)[\w-]+)?|[\w-]+\.env)$/, /\.(key|pem|p12|pfx|crt)$/i, /^id_(rsa|ed25519|ecdsa)/,
 ]
+// Loose: a word that may equally be a grep pattern, a JSON key (`max_tokens`) or a table name. Only counts for file-shaped arguments.
+const LOOSE_SECRET = [/credentials/i, /secrets/i, /token/i, /apikey/i, /api[_-]?key/i]
 
 /** Whether a bare file name is a secrets filename (`.env`, `token.txt`, `secrets.json`). */
-export function matchesSecretName(base: string): boolean {
-  return SECRET_PATTERNS.some((re) => re.test(base))
+export function matchesSecretName(base: string, loose = true): boolean {
+  return SECRET_PATTERNS.some((re) => re.test(base)) || (loose && LOOSE_SECRET.some((re) => re.test(base)))
 }
 
 /** Whether a resolved absolute path belongs to the secrets deny tier. */
-export function isSecretPath(path: string, home = process.env.HOME ?? ''): boolean {
+export function isSecretPath(path: string, home = process.env.HOME ?? '', loose = true): boolean {
   for (const prefix of SECRET_PREFIXES) {
     if (home !== '' && (path === home + prefix || path.startsWith(home + prefix + '/'))) return true
     // A root-level home (e.g. /root/.ssh) when the home is not the one passed in.
     if (path === prefix || path.startsWith(prefix + '/')) return true
   }
-  return matchesSecretName(path.split('/').pop() ?? '')
+  if (/^\/proc\/[^/]+\/environ$/.test(path)) return true // a process environment holds tokens
+  return matchesSecretName(path.split('/').pop() ?? '', loose)
 }
 
 /**
@@ -445,7 +536,7 @@ export function isSecretPath(path: string, home = process.env.HOME ?? ''): boole
  */
 export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
   const expanded = p.startsWith('~') ? (home + p.slice(1)) : p
-  let abs = expanded.startsWith('/') ? expanded : `/${expanded}`
+  let abs = normalize(expanded.startsWith('/') ? expanded : `/${expanded}`) // collapse `..`: /ws/../../x is NOT inside /ws
   for (let hop = 0; hop < 16; hop++) {
     let link: string
     try {
@@ -456,7 +547,7 @@ export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
       break
     }
     const target = link.startsWith('/') ? link : pathResolve(dirname(abs), link)
-    abs = target
+    abs = normalize(target)
   }
   return abs
 }
