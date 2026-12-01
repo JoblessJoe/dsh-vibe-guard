@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { classify, normalizeHost } from '../src/classifier.ts'
-import { Policy, DEFAULT_TABLE } from '../src/policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
 import { TrustLedger, PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
@@ -23,7 +23,7 @@ import { CapabilityRegistry } from '../src/capabilities.ts'
 const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
 const resolvePath = (p) => p
 
-function harness(table = DEFAULT_TABLE) {
+function harness(table = STRICT_TABLE) {
   const ledger = new TrustLedger()
   const network = new NetworkGate()
   const capabilities = new CapabilityRegistry()
@@ -90,7 +90,7 @@ test('3. secrets path is denied even when an allow rule exists', () => {
   assert.match(resolution.reason, /cannot be overridden/)
 
   // And a table override to auto cannot lift it either.
-  const loose = harness({ ...DEFAULT_TABLE, secrets: 'auto' })
+  const loose = harness({ ...STRICT_TABLE, secrets: 'auto' })
   const r2 = loose.policy.resolve({ cls: 'secrets', fingerprint: call.fingerprint, scope: 's1', host: null, tool: 'bash', command: call.summary })
   assert.equal(r2.mode, 'deny', 'deny tier is never upgradable, not even by the mode table')
 

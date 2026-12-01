@@ -4,6 +4,11 @@ export const NS = 'vibeGuard'
 
 export const en: Record<string, string> = {
   'tab.title': 'Vibe Guard',
+  'confirm.title': 'Switch access level?',
+  'confirm.description': 'This level asks you less: Vibe Guard pauses risky commands once and lets the agent retry them, and only a few catastrophic ones reach you. Only continue if you trust the task.',
+  'confirm.acknowledge': 'I understand the risk',
+  'confirm.cancel': 'Cancel',
+  'confirm.enable': 'Switch',
   'tier.auto': 'auto',
   'tier.ask': 'ask',
   'tier.deny': 'deny',
@@ -37,6 +42,11 @@ export const en: Record<string, string> = {
 
 export const de: Record<string, string> = {
   'tab.title': 'Vibe Guard',
+  'confirm.title': 'Zugriffsebene wechseln?',
+  'confirm.description': 'Diese Ebene fragt dich seltener: Vibe Guard hält riskante Befehle einmal an und lässt den Agenten sie wiederholen; nur wenige katastrophale landen bei dir. Nur fortfahren, wenn du der Aufgabe vertraust.',
+  'confirm.acknowledge': 'Ich verstehe das Risiko',
+  'confirm.cancel': 'Abbrechen',
+  'confirm.enable': 'Wechseln',
   'tier.auto': 'auto',
   'tier.ask': 'ask',
   'tier.deny': 'deny',

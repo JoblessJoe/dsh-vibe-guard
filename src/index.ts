@@ -22,18 +22,22 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
-import { VibeGuard, capabilitiesForTool, type VibeGuardView } from './guard.ts'
+import { VibeGuard, capabilitiesForTool, statusScope, type VibeGuardView } from './guard.ts'
 import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
 import { createGate, createAnswerer } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
+import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, type ReviewInput } from './reflect.ts'
+import { classify, resolvePath } from './classifier.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
+import type { EffectClass } from './classifier.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -73,15 +77,16 @@ export class VibeGuardService extends Service {
   apply(sessionId: string, tier: Tier): void {
     this.core.applyTier(tier)
     const sessions = (this.ctx as { sessions?: { get?: (id: string) => unknown } }).sessions
-    const session = sessions?.get?.(sessionId)
-    if (session === undefined) return // plugin state only; no Session to move the knobs on
+    let session: unknown
+    try { session = sessions?.get?.(sessionId) } catch { return } // draft screen: no session yet
+    if (session === undefined || session === null) return // plugin state only; no Session to move the knobs on
     setApprovalPolicy(session as never, tier === 'deny' ? 'never' : 'ask')
     setSandboxMode(session as never, 'workspace-write')
   }
 }
 
 export const name = 'dsh-vibe-guard'
-export const inject = ['tools', 'connection']
+export const inject = ['tools', 'llm', 'sessions']
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
@@ -89,6 +94,30 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
     (sessionId, text) => userText.isUserText(sessionId, text), userText)
   const core = service.core
+
+  // The reviewer: a separate short model call on the agent's own route. It sees ONLY the
+  // user's typed messages, the call and the reason. Any failure falls back to `ask`.
+  core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal) => {
+    const exec = currentExec.get(input.scope)
+    const header = exec?.agent?.session?.requestHeader?.()
+    if (header === undefined) return 'ask'
+    const stream = (ctx as any).llm.stream({
+      provider: header.config.provider,
+      model: header.config.model,
+      system: REVIEW_SYSTEM,
+      messages: [{ role: 'user', content: [{ type: 'text', text: reviewPrompt(input) }] }],
+      temperature: 0,
+      sessionId: input.scope,
+      purpose: 'vibe-guard-review',
+      signal,
+    })
+    const asm = new BlockAssembler()
+    for await (const chunk of stream) asm.push(chunk)
+    const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
+    return parseVerdict(text)
+  })
+  /** The in-flight justify call per session, so the reviewer can reach its route. */
+  const currentExec = new Map<string, any>()
 
   // 0. The user's own words, as they enter the Session log. Only `source.kind ===
   //    'user'` counts — a rule written from a file, a tool result, or a web page is
@@ -120,10 +149,12 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // 3. Web routes — the /api channel is the only way the client half can read the
   //    host's state. A tui profile still gets the agent tools. The tier route must
   //    move the two real knobs through the service, not just the class table.
-  const connection = ctx.get('connection') as any
-  if (connection?.fetch?.register) {
+  // `connection` is web-only: an optional dependency, so a headless/tui profile still activates.
+  ctx.inject(['connection'], (c: any) => {
+    const connection = c.get('connection') as any
+    if (!connection?.fetch?.register) return
     for (const route of buildRoutes(core, (sessionId, tier) => service.apply(sessionId, tier))) {
-      ctx.effect(
+      c.effect(
         () => connection.fetch.register({
           path: route.path,
           methods: route.methods,
@@ -140,7 +171,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         `dsh-vibe-guard.route${route.path}`,
       )
     }
-  }
+  })
 
   // Every tool needs output { schema, render } or register() throws and NO session
   // opens in dsh-web. Validated by scripts/validate-registration.mjs.
@@ -164,6 +195,24 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       revoked: core.revoke(String(args.fingerprint ?? '')),
       fingerprint: String(args.fingerprint ?? ''),
     }),
+    // The reviewer verdict is recorded against the exact command's fingerprint; the gate
+    // honours it only for SOFT blocks, never for secrets or user deny rules.
+    vibe_guard_justify: async (args, exec: any) => {
+      const scope = exec?.agent?.session?.id ?? 'current'
+      const cwd = exec?.agent?.session?.header?.cwd ?? process.cwd()
+      const command = String(args.command ?? '')
+      const call = classify('bash', { command }, cwd, (p) => resolvePath(p))
+      currentExec.set(scope, exec)
+      try {
+        const verdict = await core.reflect!.justify({
+          scope, command, cls: call.cls, reason: String(args.reason ?? ''),
+          userMessages: core.userText?.recent(scope) ?? [],
+        }, call.fingerprint, exec?.signal)
+        return { verdict, next: verdict === 'allow' ? 'Run the exact command again now; it passes once.' : 'The user must decide: run it again and the user will be asked.' }
+      } finally { currentExec.delete(scope) }
+    },
+    // Body runs only after the USER approved (the gate always asks for this tool).
+    vibe_guard_escalate: () => ({ approved: true, next: 'Run the exact command again now; it passes once.' }),
     // The body runs only after the user confirmed the call, so this is the
     // confirmed-call path. A rule the user did not write is rejected.
     vibe_guard_rule: (args, exec: any) => {

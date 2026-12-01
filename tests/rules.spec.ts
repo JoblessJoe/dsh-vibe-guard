@@ -7,6 +7,7 @@
  * writes one. That is enforced by the classifier class (`rule-write` can never be
  * auto) plus the answerer being the only writer, not by prompt politeness.
  */
+import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -31,7 +32,7 @@ const userMsg = (text: string) => ({ source: { kind: 'user' }, content: [{ type:
 
 function harness(userText = new UserTextTracker()) {
   const store = new RuleStore(null, (sid, text) => userText.isUserText(sid, text))
-  const g = new VibeGuard(undefined, store, userText)
+  const g = new VibeGuard(STRICT_TABLE, store, userText)
   return { g, store, userText, gate: createGate(g), answerer: createAnswerer(g) }
 }
 

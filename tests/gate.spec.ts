@@ -8,6 +8,7 @@
  * resolved to. Fail-closed behaviour is asserted here: without an answerer the
  * pipeline denies, and the gate never answers on the pipeline's behalf.
  */
+import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -22,7 +23,7 @@ const exec = (name: string, command: string, callId = 'c1') =>
 const allowNext = async () => ({ kind: 'allow' })
 
 test('read-only passes through to next() without prompting', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const seen: string[] = []
   const d = await gate(exec('bash', 'ls -la'), async () => { seen.push('next'); return { kind: 'allow' } })
@@ -33,7 +34,7 @@ test('read-only passes through to next() without prompting', async () => {
 })
 
 test('write outside workspace returns ask, not deny', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const d = await gate({ name: 'write', callId: 'c2', arguments: { file_path: '/home/jo/other/x.ts' }, agent: { session } }, allowNext)
   assert.equal(d.kind, 'ask')
@@ -45,7 +46,7 @@ test('write outside workspace returns ask, not deny', async () => {
 })
 
 test('secrets path denies even when a grant exists for the exact command', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   g.ledger.grant('bash:cat /home/jo/.ssh/id_ed25519', 's1', 'user')
   const d = await gate(exec('bash', 'cat /home/jo/.ssh/id_ed25519'), allowNext)
@@ -54,7 +55,7 @@ test('secrets path denies even when a grant exists for the exact command', async
 })
 
 test('the gate never answers an ask on the pipeline\'s behalf', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   // Destructive inside the workspace is ordinary work the sandbox covers, so use a
   // target outside it to reach the ask path.
@@ -64,7 +65,7 @@ test('the gate never answers an ask on the pipeline\'s behalf', async () => {
 })
 
 test('answerer records the domain for the session on approval', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const answerer = createAnswerer(g)
   const call = exec('bash', 'curl https://api.example.com/x')
@@ -80,7 +81,7 @@ test('answerer records the domain for the session on approval', async () => {
 })
 
 test('a one-shot approval is not a grant until N identical approvals', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const answerer = createAnswerer(g)
   const call = exec('bash', 'rm -rf ../data')
@@ -96,7 +97,7 @@ test('a one-shot approval is not a grant until N identical approvals', async () 
 })
 
 test('rejected and cancelled approvals do not append authority', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const answerer = createAnswerer(g)
   for (const outcome of ['rejected', 'cancelled', 'unavailable']) {
     const r = await answerer({ id: 'r', callId: 'c', toolName: 'bash', reason: 'x', agent: { session } }, async () => outcome)
@@ -106,7 +107,7 @@ test('rejected and cancelled approvals do not append authority', async () => {
 })
 
 test('aborted signal cancels before dispatch', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const controller = new AbortController()
   controller.abort()
@@ -115,7 +116,7 @@ test('aborted signal cancels before dispatch', async () => {
 })
 
 test('non-policy tools pass through untouched', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const d = await gate({ name: 'web_search', arguments: { query: 'x' }, agent: { session } }, allowNext)
   assert.equal(d.kind, 'allow')

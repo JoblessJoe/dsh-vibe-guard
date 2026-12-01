@@ -12,6 +12,7 @@
  * denied. The fake approval service mirrors the real one: it dispatches the
  * waterfall and fails closed to `unavailable` without a terminal answerer.
  */
+import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -22,7 +23,7 @@ import { createGate, createAnswerer } from '../src/gate.ts'
 const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
 
 function harness(approvalOutcome = 'unavailable') {
-  const core = new VibeGuard()
+  const core = new VibeGuard(STRICT_TABLE)
   const listeners: Array<[string, (arg: any, next: () => Promise<any>) => Promise<any>]> = []
 
   const ctx = {

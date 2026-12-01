@@ -24,12 +24,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { Tier, VibeGuardView, VibeGuardState } from './face.ts'
 import { NS, de, en } from './locales.ts'
+import { VibeGuardSelect, type VibeGuardSelectInjected } from './VibeGuardSelect.tsx'
 import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './VibeGuardTab.tsx'
 
 export const name = 'dsh-vibe-guard-client'
 
 /** Services this client needs from the harness. */
-export const inject = ['slots', 'locale', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sessions', 'remote', 'remote.permissionPresets']
 
 const TAB_ID = 'dsh-vibe-guard'
 
@@ -134,6 +135,27 @@ export function apply(ctx: ClientContext): void {
     { name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject: tabInject },
     VibeGuardTab,
   )), 'vibe-guard: body')
+
+  // Chat-box dropdown: shadows the host picker (priority -1 renders first) with host levels + tiers.
+  ctx.effect(() => ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({
+    name: 'conversation.input.permission',
+    priority: -1,
+    locale: NS,
+    inject: (sessionId: SessionId): VibeGuardSelectInjected => ({
+      ...tabInject(sessionId),
+      loadCatalog: async () => {
+        const r = await ctx.remote.permissionPresets.catalog()
+        if (!r.ok) throw new Error(r.error.message)
+        return r.value.options
+      },
+      selectHost: async (preset: string) => {
+        const live = ctx.sessions.binding(sessionId)?.session
+        if (live === undefined) return false
+        const r = await live.command(`/permission ${preset}`)
+        return r.ok === true
+      },
+    }),
+  }, VibeGuardSelect)), 'vibe-guard: chat-box dropdown')
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register(
     { name: 'sidebar.right.pane.tab.title', key: TAB_ID, locale: NS, inject: tabInject },

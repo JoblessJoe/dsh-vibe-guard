@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 
 import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier.ts'
 import { capabilityFor } from '../src/capabilities.ts'
-import { Policy, DEFAULT_TABLE } from '../src/policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
@@ -28,7 +28,7 @@ const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
 const HOME = '/home/jo'
 const resolvePath = (p: string) => p
 
-function harness(table = DEFAULT_TABLE) {
+function harness(table = STRICT_TABLE) {
   const ledger = new TrustLedger()
   const network = new NetworkGate()
   const capabilities = new CapabilityRegistry()
@@ -102,10 +102,10 @@ test('BUG-28: a read-only command with 2>/dev/null stays read-only', () => {
 test('BUG-6: a project .claude rulesheet is not a secrets path', () => {
   const h = harness()
   const rules = decide(h, 'read', { file_path: '/home/jo/projects/findig/.claude/rules/backend.md' })
-  assert.equal(rules.call.cls, 'outside-workspace', 'a project rulesheet is readable, not denied')
+  assert.equal(rules.call.cls, 'read-only', 'a project rulesheet is readable, not denied')
 
   const memory = decide(h, 'read', { file_path: `${HOME}/.claude/projects/-home-jo/memory/MEMORY.md` })
-  assert.equal(memory.call.cls, 'outside-workspace', 'the memory index is readable, not denied')
+  assert.equal(memory.call.cls, 'read-only', 'the memory index is readable, not denied')
 
   // The real secrets paths still deny.
   const ssh = decide(h, 'bash', { command: `cat ${HOME}/.ssh/id_ed25519` })
@@ -162,7 +162,7 @@ test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () 
 
 // --- BUG-10: an ask records a pending request, never a grant ---------------
 test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const session = { id: 's1', header: { cwd: WORKSPACE } }
   const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf ../data' }, agent: { session } }, async () => ({ kind: 'allow' }))
@@ -177,7 +177,7 @@ test('BUG-10: the gate records a pending request, not a grant, before any decisi
 
 // --- BUG-3: the deny tier does not deny read-only --------------------------
 test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not a blanket deny', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const view = g.applyTier('deny')
   assert.equal(view.mode, 'deny')
   assert.equal(view.classes['read-only'], 'auto', 'ls must still run')
@@ -192,7 +192,7 @@ test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not
 
 // --- BUG-2: the tier route moves the two real knobs ------------------------
 test('BUG-2: POST /tier calls the knob mover, not just the class table', async () => {
-  const g = new VibeGuard()
+  const g = new VibeGuard(STRICT_TABLE)
   const calls: Array<[string, string]> = []
   const routes = buildRoutes(g, (session, tier) => calls.push([session, tier]))
   const res = await routes.find((r) => r.path.endsWith('tier'))!.handle(
@@ -226,7 +226,7 @@ test('BUG-16: the ledger is capped so a long-lived process cannot grow without b
 
 // --- BUG-25: the deny list shown to the client is paths --------------------
 test('BUG-25: view.denyList is the secrets path list, not the word "secrets"', () => {
-  const view = new VibeGuard().view('s1')
+  const view = new VibeGuard(STRICT_TABLE).view('s1')
   assert.ok(view.denyList.includes('/.ssh'), 'the tab section titled "Secrets deny-list" shows paths')
 })
 
@@ -287,7 +287,7 @@ test('BUG-30: a parsed command that crosses no boundary runs without a prompt', 
   assert.equal(outside.resolution.mode, 'ask')
 
   // A user-set exec mode always wins over the relaxation.
-  const strict = harness({ ...DEFAULT_TABLE, exec: 'deny' })
+  const strict = harness({ ...STRICT_TABLE, exec: 'deny' })
   const strictRes = strict.policy.resolve({
     cls: 'exec', fingerprint: 'x', scope: 's1', host: null, tool: 'bash', command: 'npm test',
     opaque: false,
@@ -308,7 +308,7 @@ test('BUG-34: rm inside the workspace runs, rm outside it escalates', () => {
   assert.ok(outside.resolution.hint !== undefined, 'the agent is told to escalate, not work around it')
 
   // A class the user set to deny is an escalation, not a silent block.
-  const strict = harness({ ...DEFAULT_TABLE, destructive: 'deny' })
+  const strict = harness({ ...STRICT_TABLE, destructive: 'deny' })
   const r = strict.policy.resolve({
     cls: 'destructive', fingerprint: 'x', scope: 's1', host: null, tool: 'bash', command: 'rm -rf ../data',
     insideWorkspace: false,

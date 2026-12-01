@@ -12,9 +12,11 @@
  * @module dsh-vibe-guard/gate
  */
 
+import { CATASTROPHIC } from './reflect.ts'
 import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
+import { ESCALATE_TOOL, REFLECT_MESSAGE } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { resolve as pathResolve } from 'node:path'
@@ -32,6 +34,9 @@ export type GateDecision =
   | { kind: 'deny'; reason: string }
   | { kind: 'cancel' }
   | { kind: 'ask'; reason?: string; displayReason?: Record<string, string> }
+
+/** Classes that bounce once for reflection instead of asking at once. */
+const SOFT = new Set(['network', 'outside-workspace', 'destructive'])
 
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
@@ -54,15 +59,51 @@ export function createGate(guard: VibeGuard) {
     // The rule tool is gated too: its own class is rule-write and can never be
     // auto-allowed, so a rule proposal always reaches the user.
     const isRule = exec.name === RULE_TOOL
-    if (!isCommand && !isPath && !isRule) return next()
+    const isEscalate = exec.name === ESCALATE_TOOL
+    if (!isCommand && !isPath && !isRule && !isEscalate) return next()
+
+    // Escalation: always a user prompt, never auto. Only the answerer, on approval,
+    // records the one-shot escalation for the exact target command.
+    if (isEscalate) {
+      const a = (exec.arguments ?? {}) as Record<string, unknown>
+      const sid = exec.agent?.session?.id ?? 'session:anonymous'
+      const cwd = exec.agent?.session?.header?.cwd ?? process.cwd()
+      const target = String(a.command ?? '')
+      const fp = classify('bash', { command: target }, cwd, (p) => resolvePath(p)).fingerprint
+      if (exec.callId !== undefined) {
+        guard.requestsByCall.set(exec.callId, {
+          tool: exec.name, capability: capabilityFor('rule-write', null), scope: sid, host: null,
+          fingerprint: `escalate:${fp}`, escalate: fp,
+        })
+      }
+      return { kind: 'ask', reason: `escalate: the agent asks to run a blocked command: ${target} — its reason: ${String(a.reason ?? '(none)')}` }
+    }
 
     const args = (exec.arguments ?? {}) as Record<string, unknown>
+    // The agent asked dsh to lift the sandbox: a host prompt nobody answers in an unattended run.
+    // Vibe Guard already covers the risk, so steer the agent to retry plainly.
+    if (isCommand && !guard.policy.strict && args.sandbox_permissions === 'danger-full-access') {
+      return { kind: 'deny', reason: 'Vibe Guard [automatic, not from the user]: no sandbox escalation needed. Re-run the same command without sandbox_permissions; Vibe Guard checks dangerous commands itself.' }
+    }
     const session = exec.agent?.session
     const root = session?.header?.cwd ?? process.cwd()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
     const scope = session?.id ?? 'session:anonymous'
     const host = call.hosts[0] ?? null
     const capability = capabilityFor(call.cls, call.paths[0] ?? host)
+
+    // A user-approved escalation lifts the secrets deny for THIS exact call, once.
+    // A user-written deny / never-read rule is never lifted.
+    if (guard.reflect !== null && call.cls === 'secrets'
+      && guard.rules.denyMatch(scope, call.paths[0] ?? null, host) === undefined
+      && guard.reflect.takeEscalation(scope, call.fingerprint)) {
+      guard.audit.record({
+        id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
+        command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
+        reason: 'auto: the user approved an escalation for this exact command.', provenance: 'approval-click',
+      })
+      return next()
+    }
 
     const resolution = guard.policy.resolve({
       cls: call.cls,
@@ -79,6 +120,7 @@ export function createGate(guard: VibeGuard) {
       commandPart: call.commandPart,
       opaque: call.opaque,
       insideWorkspace: call.insideWorkspace,
+      webResearch: guard.userText?.webResearchActive(scope) === true,
     })
 
     const decision = {
@@ -100,6 +142,25 @@ export function createGate(guard: VibeGuard) {
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
     if (resolution.mode === 'auto') return next()
+
+    // Soft block: bounce once, then a reviewer verdict, else the user.
+    if (guard.reflect !== null && SOFT.has(call.cls) && !isRule) {
+      const v = guard.reflect.takeVerdict(scope, call.fingerprint)
+      if (v === 'allow') {
+        guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
+          reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
+        return next()
+      }
+      if (v === undefined) {
+        if (guard.reflect.firstBlock(scope, call.fingerprint)) return { kind: 'deny', reason: `${resolution.reason} ${REFLECT_MESSAGE}` }
+        // Second, identical attempt: the model has reflected and insists. Most things then run; only catastrophic ones go on to the user.
+        if (!CATASTROPHIC.test(call.summary)) {
+          guard.audit.record({ ...decision, outcome: 'auto', provenance: 'class-default',
+            reason: 'auto: the agent was paused once to reflect and ran the same command again.' })
+          return next()
+        }
+      }
+    }
 
     // ask. Record the capability the call NEEDS as a pending request — not a
     // grant. A grant exists only after a user-sourced decision; recording one at
@@ -167,6 +228,12 @@ export function createAnswerer(guard: VibeGuard) {
     if (req.callId !== undefined) guard.requestsByCall.delete(req.callId)
 
     if (request === undefined) return outcome
+
+    // A USER-approved escalate call records the one-shot escalation. Nothing else may.
+    if (request.escalate !== undefined && guard.reflect !== null) {
+      guard.reflect.addEscalation(scope, request.escalate)
+      return outcome
+    }
 
     // A confirmed rule call is the only path that writes a rule. The user's own
     // wording becomes the rule text; the agent's phrasing stays as the request.

@@ -59,6 +59,32 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     },
   },
   {
+    name: 'vibe_guard_justify',
+    description: 'After a soft block (network, outside-workspace, destructive-outside), explain why the exact command is needed. A separate short reviewer that sees only the user\'s typed messages, the command and your reason answers allow or ask. allow lets ONE retry of that exact command run; ask sends it to the user. Your reason is a claim, not evidence.',
+    parameters: {
+      command: { type: 'string', description: 'The exact blocked command.' },
+      reason: { type: 'string', description: 'Why the user\'s request needs it.' },
+    },
+    execute: () => ({}),
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: { verdict: { type: 'string', enum: ['allow', 'ask'] }, next: { type: 'string' } } },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+  },
+  {
+    name: 'vibe_guard_escalate',
+    description: 'Ask the USER for permission to run a command the deny tier blocked (for example a secrets path). This is always a user prompt; if the user approves, the exact command may run once. A user-written deny rule can never be escalated past.',
+    parameters: {
+      command: { type: 'string', description: 'The exact blocked command.' },
+      reason: { type: 'string', description: 'Why it is needed.' },
+    },
+    execute: () => ({}),
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: { approved: { type: 'boolean' }, next: { type: 'string' } } },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+  },
+  {
     name: 'vibe_guard_rule',
     description: 'Propose a vibe rule. The agent may only propose: this tool is classed rule-write, which can never be auto-allowed, so every call is a user confirmation and only a confirmed call writes the rule. Deny and never-read rules are permanent once written and revocable only by the user. Only text the user actually wrote can create a rule.',
     parameters: {
