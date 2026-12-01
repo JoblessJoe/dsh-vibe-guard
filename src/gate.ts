@@ -77,6 +77,7 @@ export function createGate(guard: VibeGuard) {
       path: isRule ? ruleTargetPath(args, root) : (call.paths[0] ?? null),
       ruleAction: isRule ? String(args.action ?? '') : call.fingerprint,
       commandPart: call.commandPart,
+      opaque: call.opaque,
     })
 
     const decision = {

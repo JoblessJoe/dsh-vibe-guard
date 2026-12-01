@@ -100,6 +100,28 @@ const NETWORK = new Set([
 /** Interpreters that can do anything, so they are never auto-allowed. */
 const INTERPRETERS = new Set(['node', 'python', 'python3', 'deno', 'bun', 'sh', 'bash', 'zsh', 'perl', 'ruby'])
 
+/**
+ * A package manager only touches the network when it resolves or publishes a package.
+ * `npm test` is a local runner — classing every npm call as network is what made the
+ * plugin feel hostile. Only these subcommands reach the registry.
+ */
+const PACKAGE_MANAGERS = new Set(['pip', 'pip3', 'npm', 'pnpm', 'yarn', 'npx', 'uv', 'poetry', 'cargo', 'go'])
+const RESOLVES_PACKAGES = new Set([
+  'install', 'i', 'ci', 'add', 'remove', 'uninstall', 'update', 'upgrade', 'fetch',
+  'publish', 'search', 'view', 'outdated', 'get', 'download', 'pull',
+])
+
+/**
+ * Known build/test runners. They execute arbitrary project code, so they are still
+ * `exec`, but the command itself is parsed and its effect is bounded by the sandbox —
+ * `npm test` should not need a prompt. An unknown binary is not in this set and stays
+ * ask, because the classifier cannot tell what it does.
+ */
+const TOOLCHAIN = new Set([
+  'npm', 'pnpm', 'yarn', 'npx', 'make', 'cargo', 'go', 'pytest', 'tsx', 'tsc',
+  'eslint', 'prettier', 'ruff', 'black', 'pytest3', 'vite', 'jest',
+])
+
 /** Read-only git subcommands. */
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'remote'])
 /** Git subcommands that destroy local state. */
@@ -241,7 +263,8 @@ export function classify(
     }
   }
 
-  const { parts, opaque } = splitCommand(command)
+  const { parts, opaque: unparseable } = splitCommand(command)
+  let opaque = unparseable
   let cls: EffectClass = 'read-only'
   const paths: string[] = []
   const hosts: string[] = []
@@ -267,13 +290,28 @@ export function classify(
     } else if (DESTRUCTIVE.has(cmd)) {
       cls = stricter(cls, 'destructive')
     } else if (INTERPRETERS.has(cmd)) {
+      // A `-c` / `-e` payload is code this parser cannot see into. The command name is
+      // known, but the effect is not, so the call counts as unparseable and stays ask:
+      // `bash -c "rm -rf /"` must not auto-pass just because `bash` is a known name.
+      if (argv.includes('-c') || argv.includes('-e')) opaque = true
       cls = stricter(cls, 'exec')
     } else if (NETWORK.has(cmd)) {
-      cls = stricter(cls, 'network')
+      if (PACKAGE_MANAGERS.has(cmd)) {
+        const sub = argv[1] ?? ''
+        // `npm` with no subcommand, or a resolving subcommand, is network; a local
+        // runner (`npm test`, `npm run lint`) is not.
+        if (sub === '' || RESOLVES_PACKAGES.has(sub)) cls = stricter(cls, 'network')
+        else cls = stricter(cls, 'exec')
+      } else {
+        cls = stricter(cls, 'network')
+      }
     } else if (WRITE_COMMANDS.has(cmd) || inPlaceWrite(part)) {
       cls = stricter(cls, 'workspace-write')
+    } else if (TOOLCHAIN.has(cmd)) {
+      cls = stricter(cls, 'exec')
     } else if (!READ_ONLY.has(cmd)) {
       // Unknown command: never auto-allow what cannot be parsed.
+      opaque = true
       cls = stricter(cls, 'exec')
     }
 

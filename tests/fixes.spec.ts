@@ -46,6 +46,7 @@ function decide(h: ReturnType<typeof harness>, tool: string, args: unknown, scop
     tool,
     command: call.summary,
     capability: capabilityFor(call.cls, call.paths[0] ?? call.hosts[0] ?? null),
+    opaque: call.opaque,
   }) }
 }
 
@@ -256,6 +257,41 @@ test('BUG-17: git config writes — global config is outside the workspace', () 
   assert.equal(global.resolution.mode, 'ask')
 })
 
+// --- BUG-30: exec must not be stricter than the sandbox -------------------
+
+test('BUG-30: a parsed command that crosses no boundary runs without a prompt', () => {
+  const h = harness()
+  const test = decide(h, 'bash', { command: 'npm test' })
+  assert.equal(test.call.cls, 'exec', 'a build runner is still exec — it runs project code')
+  assert.equal(test.call.opaque, false, 'the command is parsed')
+  assert.equal(test.resolution.mode, 'auto', 'the sandbox already covers a parsed in-workspace command')
+
+  // The same runner with a variable or a shell payload is not parsed → still ask.
+  const variable = decide(h, 'bash', { command: 'npm run $TARGET' })
+  assert.equal(variable.call.opaque, true, 'an unquoted variable is not parseable')
+  assert.equal(variable.resolution.mode, 'ask')
+
+  const payload = decide(h, 'bash', { command: 'bash -c "rm -rf /"' })
+  assert.equal(payload.call.opaque, true, 'a -c payload is code the classifier cannot see into')
+  assert.equal(payload.resolution.mode, 'ask')
+
+  // A package manager is only network when it resolves a package.
+  const install = decide(h, 'bash', { command: 'npm install left-pad' })
+  assert.equal(install.call.cls, 'network', 'npm install reaches the registry')
+  assert.equal(install.resolution.mode, 'ask')
+
+  // A boundary crossing still asks, whatever the runner is.
+  const outside = decide(h, 'bash', { command: 'npm run build /etc/x' })
+  assert.equal(outside.call.cls, 'outside-workspace')
+  assert.equal(outside.resolution.mode, 'ask')
+
+  // A user-set exec mode always wins over the relaxation.
+  const strict = harness({ ...DEFAULT_TABLE, exec: 'deny' })
+  assert.equal(strict.policy.resolve({
+    cls: 'exec', fingerprint: 'x', scope: 's1', host: null, tool: 'bash', command: 'npm test',
+    opaque: false,
+  }).mode, 'deny', 'the relaxation never overrides an explicit user setting')
+})
 // --- BUG-29: the gate must follow a symlink, not resolve it textually -------
 test('BUG-29: a symlinked path resolves to its target, so a symlink into ~/.ssh is secrets', () => {
   const dir = `/tmp/vibe-guard-symlink-${process.pid}`

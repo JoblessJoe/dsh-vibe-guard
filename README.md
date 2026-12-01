@@ -38,7 +38,7 @@ Outcome precedence is fixed: **deny > trust ledger > class default**.
 |---|---|---|
 | `read-only` | **auto** | `ls`, `cat`, `grep`, `git status/log/diff`, `find`, `jq`, `wc` |
 | `workspace-write` | **auto** | `write`/`edit` inside the session workspace + declared extra roots |
-| `exec` | **ask** | unknown commands, interpreters (`node`, `python`, `sh`) |
+| `exec` | **ask** for what cannot be parsed, **auto** for a parsed command that crosses no boundary | unknown binaries, variables, `bash -c` payloads; `npm test` runs without a prompt |
 | `outside-workspace` | **ask** | write outside the workspace, `cp`/`mv` targets outside, redirects outside |
 | `network` | **ask** | `curl`, `wget`, `nc`, `ssh`, `pip/npm install`, `git push/fetch/pull` |
 | `destructive` | **ask** | `rm`, `git reset --hard`, `git clean -fd`, `dd`, `mkfs`, `chmod -R`, `sudo` |

@@ -55,6 +55,8 @@ export interface PolicyInput {
   ruleAction?: string
   /** Normalized command part of this call, matched against a rule action. */
   commandPart?: string
+  /** True when the command could not be parsed (variables, substitution, a `-c` payload). */
+  opaque?: boolean
 }
 
 export class Policy {
@@ -147,6 +149,17 @@ export class Policy {
     }
 
     const mode = this.table[input.cls] ?? 'ask'
+    // `exec` means "the parser cannot tell what this does". A command that reaches
+    // the class default as `exec` has already been shown to stay inside the workspace
+    // and touch no network, no secrets and nothing destructive — a stricter class
+    // would have won. The sandbox already covers exactly that, so the plugin must not
+    // be stricter than the sandbox: `npm test` runs without a prompt. An unparseable
+    // command (variables, substitution, a `bash -c "..."` payload) stays ask, because
+    // the payload is invisible here. A user-set exec mode always wins over this.
+    if (input.cls === 'exec' && mode === 'ask' && input.opaque !== true) {
+      const reason = 'auto: parsed command, no boundary crossed — the sandbox already covers it.'
+      return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
+    }
     const reason = mode === 'auto'
       ? `auto: class "${input.cls}" is auto-allowed by the mode table.`
       : mode === 'deny'
