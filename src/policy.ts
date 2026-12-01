@@ -141,7 +141,18 @@ export class Policy {
       return { mode: 'auto', reason, provenance: capGrant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
-    // 6. Class default. `rule-write` can never be auto-allowed, whatever the table
+    // 6. An unparseable command can never reach the class default as auto. The
+    //    promise is "never auto-allow what cannot be parsed": a variable, a command
+    //    substitution or a `-c` payload hides the effect, so the class the parser
+    //    picked (often read-only for `echo $HOME`) is not evidence of safety. User-
+    //    sourced authority above still covers it — the user approved that exact
+    //    string — but the class default alone cannot.
+    if (input.opaque === true) {
+      const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason } }
+    }
+
+    // 7. Class default. `rule-write` can never be auto-allowed, whatever the table
     //    says: the agent may propose a rule, only a confirmed call writes one.
     if (input.cls === 'rule-write') {
       const reason = 'rule-write: a rule is written only by a confirmed call. This class cannot be set to auto.'

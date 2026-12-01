@@ -132,13 +132,38 @@ const GIT_DESTRUCTIVE = new Set(['reset', 'clean', 'rebase', 'gc', 'filter-branc
  * string contains constructs the parser cannot resolve safely.
  */
 export function splitCommand(command: string): { parts: string[]; opaque: boolean } {
-  if (/[$](\{|\w)|`|\$\(/.test(command)) return { parts: [command.trim()], opaque: true }
-  const parts = command
-    .split(/&&|\|\||;|\|(?![|])|\n/)
-    .map((p) => p.trim())
-    .filter(Boolean)
+  const parts: string[] = []
+  let current = ''
+  let quote: string | null = null
+  let opaque = false
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote !== null) {
+      if (ch === quote) quote = null
+      else if (quote === '"' && (ch === '$' || ch === '`')) opaque = true
+      current += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+    if (ch === '$' || ch === '`') { opaque = true; current += ch; continue }
+    if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+      const next = command[i + 1] ?? ''
+      const prev = command[i - 1] ?? ''
+      // `2>&1` and `>&2` are descriptor dupes, not backgrounding separators: the `&`
+      // sits between `>` and a number, so splitting here would turn a redirect into a
+      // second "subcommand" whose first word is `>1` — an unknown binary → ask.
+      if (ch === '&' && (prev === '>' || next === '>')) { current += ch; continue }
+      if (current.trim() !== '') parts.push(current.trim())
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  if (current.trim() !== '') parts.push(current.trim())
+  if (quote !== null) opaque = true // an unterminated quote: the parser cannot read the rest
   if (parts.length === 0) return { parts: [command.trim()], opaque: true }
-  return { parts, opaque: false }
+  return { parts, opaque }
 }
 
 /** Resolve a relative argument against the workspace root, normalizing `..` segments. */
