@@ -43,11 +43,15 @@ const AUTO_REVIEW = 'auto'
 const TIER_PREFIX = 'vg:'
 const VG_ID = TIER_PREFIX + 'auto'
 
-/** Our shield, 16px like the host glyphs, in the Vibe Guard purples (not currentColor). */
+/** Our shield with </>, 16px like the host glyphs, in the Vibe Guard purples (not currentColor). */
 const VibeGuardGlyph = (): ReactNode => (
-  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-    <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" stroke="#7c3aed" strokeWidth="1.8" />
-    <path d="M9.8 9.5 7.3 12l2.5 2.5M14.2 9.5l2.5 2.5-2.5 2.5M13 8.8 11 15.2" stroke="#8b5cf6" strokeWidth="1.8" />
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>
+  <defs>
+    <linearGradient id="vg-s" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa"/><stop offset="1" stopColor="#6d28d9"/></linearGradient>
+    <linearGradient id="vg-f" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa" stopOpacity=".28"/><stop offset="1" stopColor="#6d28d9" stopOpacity=".1"/></linearGradient>
+  </defs>
+  <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" fill="url(#vg-f)" stroke="url(#vg-s)" strokeWidth="1.6" strokeLinejoin="round"/>
+  <path d="M8.6 8.8 5.9 11.5l2.7 2.7M15.4 8.8l2.7 2.7-2.7 2.7M13.1 8.2l-2.2 6.6" fill="none" stroke="#7c3aed" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
   </svg>
 )
 
