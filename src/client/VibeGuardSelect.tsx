@@ -31,7 +31,6 @@ export type VibeGuardSelectProps =
 
 const FULL_ACCESS = 'danger-full-access'
 const AUTO_REVIEW = 'auto'
-const TIERS: Tier[] = ['auto', 'ask', 'deny']
 const TIER_PREFIX = 'vg:'
 
 export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useProjection, useVibeGuard, t }: VibeGuardSelectProps): ReactNode {
@@ -48,27 +47,26 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
   if (selection === undefined || options === null) return null
 
   const hostValue = selection.currentValue
-  const isHostPreset = options.some(o => o.value === hostValue && o.value !== 'custom')
-  // Vibe Guard drives the two knobs, so the host reports `custom` — show our tier then.
-  const activeTier = !isHostPreset && view !== null ? view.mode : null
-  const hostLabel = (o: HostOption): string => o.name
+  // Vibe Guard is on exactly when its tier is auto. The knobs it sets equal a host preset,
+  // so the host's value can't tell us — the tier is the source of truth.
+  const vgOn = view?.mode === 'auto'
+  const vgLabel = `${t('tab.title')} · ${t('tier.auto')}`
   const current = options.find(o => o.value === hostValue)
-  const label = activeTier !== null
-    ? `${t('tab.title')} · ${t(`tier.${activeTier}`)}`
-    : current === undefined ? hostValue : hostLabel(current)
+  const label = vgOn ? vgLabel : current === undefined ? hostValue : current.name
 
   const items: MenuEntry[] = [
-    ...options.filter(o => o.value !== 'custom').map(o => ({ id: o.value, label: hostLabel(o) })),
-    ...TIERS.map(tier => ({ id: TIER_PREFIX + tier, label: `${t('tab.title')} · ${t(`tier.${tier}`)}` })),
+    ...options.filter(o => o.value !== 'custom').map(o => ({ id: o.value, label: o.name })),
+    { id: TIER_PREFIX + 'auto', label: vgLabel },
   ]
-  const selectedId = activeTier !== null ? TIER_PREFIX + activeTier : hostValue
+  const selectedId = vgOn ? TIER_PREFIX + 'auto' : hostValue
 
   const run = (p: Promise<boolean>): void => {
     setBusy(true)
     void p.catch(() => false).then(() => setBusy(false))
   }
   const apply = (id: string): void => {
-    run(id.startsWith(TIER_PREFIX) ? setTier(id.slice(TIER_PREFIX.length) as Tier) : selectHost(id))
+    // A host pick turns Vibe Guard off (tier back to the strict `ask`); our row turns it on.
+    run(id.startsWith(TIER_PREFIX) ? setTier('auto') : selectHost(id).then(ok => setTier('ask').then(() => ok)))
   }
   const choose = (id: string): void => {
     setOpen(false)

@@ -175,6 +175,110 @@ test('BUG-10: the gate records a pending request, not a grant, before any decisi
   assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
 })
 
+test('the deny tier is gone: it is rejected by the route', async () => {
+  const res = await buildRoutes(new VibeGuard(STRICT_TABLE)).find((r) => r.path.endsWith('tier'))!.handle(
+    new Request('http://x/api/dsh-vibe-guard/tier', { method: 'POST', body: JSON.stringify({ tier: 'deny' }) }))
+  assert.equal(res.status, 400)
+})
+
+// --- BUG-28: standard sinks and descriptor dupes are not file writes -------
+test('BUG-28: a read-only command with 2>/dev/null stays read-only', () => {
+  const h = harness()
+
+  const grep = decide(h, 'bash', { command: 'grep -rn x src 2>/dev/null' })
+  assert.equal(grep.call.cls, 'read-only', 'the null device is not a write target')
+  assert.equal(grep.resolution.mode, 'auto')
+  assert.ok(!grep.call.paths.some(p => p.endsWith('/dev/null') || p.includes('2>')), 'no null-device target recorded as a write path')
+
+  const dup = decide(h, 'bash', { command: 'ls -1 > /dev/null 2>&1' })
+  assert.equal(dup.call.cls, 'read-only', '>&1 duplicates a descriptor, it does not open a file')
+
+  // A real redirect is still a write, sink or no sink.
+  const real = decide(h, 'bash', { command: 'grep -rn x src > hits.txt' })
+  assert.equal(real.call.cls, 'workspace-write')
+
+  // A file actually named null inside the workspace is a write, not a sink.
+  const fake = decide(h, 'bash', { command: 'cat x > null' })
+  assert.equal(fake.call.cls, 'workspace-write')
+})
+
+// --- BUG-6: secrets prefixes are anchored at the home root -----------------
+test('BUG-6: a project .claude rulesheet is not a secrets path', () => {
+  const h = harness()
+  const rules = decide(h, 'read', { file_path: '/home/jo/projects/findig/.claude/rules/backend.md' })
+  assert.equal(rules.call.cls, 'read-only', 'a project rulesheet is readable, not denied')
+
+  const memory = decide(h, 'read', { file_path: `${HOME}/.claude/projects/-home-jo/memory/MEMORY.md` })
+  assert.equal(memory.call.cls, 'read-only', 'the memory index is readable, not denied')
+
+  // The real secrets paths still deny.
+  const ssh = decide(h, 'bash', { command: `cat ${HOME}/.ssh/id_ed25519` })
+  assert.equal(ssh.call.cls, 'secrets')
+  assert.ok(isSecretPath(`${HOME}/.ssh/config`, HOME))
+  assert.ok(!isSecretPath('/home/jo/projects/findig/.claude/rules/backend.md', HOME))
+})
+
+// --- BUG-7: secrets filename patterns are not end-anchored -----------------
+test('BUG-7: token.txt and secrets.json are secrets wherever they live', () => {
+  const h = harness()
+  for (const cmd of ['cat token.txt', 'cat secrets.json', 'cat api_key.yaml', 'cat .aws/credentials.bak']) {
+    const r = decide(h, 'bash', { command: cmd })
+    assert.equal(r.call.cls, 'secrets', `${cmd} must be denied`)
+  }
+  // A normal file with those words in a directory name is not a secrets filename.
+  const normal = decide(h, 'bash', { command: 'cat notes/summary.txt' })
+  assert.equal(normal.call.cls, 'read-only')
+})
+
+// --- BUG-8: bare hosts are captured, so `ssh pi` can be trusted -----------
+test('BUG-8: ssh to a bare host records a host and can be granted per host', () => {
+  const h = harness()
+  const first = decide(h, 'bash', { command: 'ssh pi "uptime"' })
+  assert.equal(first.call.cls, 'network')
+  assert.equal(first.call.hosts[0], 'pi', 'a Tailscale-style bare host is a grant key')
+  assert.equal(first.resolution.mode, 'ask')
+
+  h.network.allow('s1', 'pi', 'approval')
+  const second = decide(h, 'bash', { command: 'ssh pi "systemctl restart app"' })
+  assert.equal(second.resolution.mode, 'auto', 'same host, same session → no prompt')
+
+  // A different host still asks.
+  assert.equal(decide(h, 'bash', { command: 'ssh backupjo "uptime"' }).resolution.mode, 'ask')
+
+  // user@host and flags do not break the host key.
+  const u = classify('bash', { command: 'ssh -p 2222 jo@pi "uptime"' }, WORKSPACE, resolvePath)
+  assert.equal(u.hosts[0], 'pi')
+})
+
+// --- BUG-9: a capability grant is checked against the capability needed ----
+test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () => {
+  const h = harness()
+  h.capabilities.grant('bash', { kind: 'read', target: null }, 's1', 'user')
+  const r = decide(h, 'bash', { command: 'rm -rf ../data' })
+  assert.equal(r.call.cls, 'destructive')
+  assert.equal(r.resolution.mode, 'ask', 'a read grant is not a blanket allow')
+
+  // The matching capability grant does auto-allow — same kind AND same target.
+  const needed = capabilityFor('destructive', resolveRelativeForTest('/home/jo/dsh/projects/vibe-guard', '../data'))
+  h.capabilities.grant('bash', needed, 's1', 'user')
+  assert.equal(decide(h, 'bash', { command: 'rm -rf ../data' }).resolution.mode, 'auto')
+})
+
+// --- BUG-10: an ask records a pending request, never a grant ---------------
+test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
+  const g = new VibeGuard(STRICT_TABLE)
+  const gate = createGate(g)
+  const session = { id: 's1', header: { cwd: WORKSPACE } }
+  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf ../data' }, agent: { session } }, async () => ({ kind: 'allow' }))
+  assert.equal(d.kind, 'ask')
+  assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
+  assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
+
+  const answerer = createAnswerer(g)
+  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: d.reason, agent: { session } }, async () => 'allowed-once')
+  assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
+})
+
 // --- BUG-3: the deny tier does not deny read-only --------------------------
 test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not a blanket deny', async () => {
   const g = new VibeGuard(STRICT_TABLE)
@@ -196,11 +300,11 @@ test('BUG-2: POST /tier calls the knob mover, not just the class table', async (
   const calls: Array<[string, string]> = []
   const routes = buildRoutes(g, (session, tier) => calls.push([session, tier]))
   const res = await routes.find((r) => r.path.endsWith('tier'))!.handle(
-    new Request('http://x/api/dsh-vibe-guard/tier', { method: 'POST', body: JSON.stringify({ session: 's1', tier: 'deny' }) }),
+    new Request('http://x/api/dsh-vibe-guard/tier', { method: 'POST', body: JSON.stringify({ session: 's1', tier: 'auto' }) }),
   )
   const body = await res.json()
   assert.equal(body.ok, true)
-  assert.deepEqual(calls, [['s1', 'deny']], 'the session approval policy is moved by the route')
+  assert.deepEqual(calls, [['s1', 'auto']], 'the session approval policy is moved by the route')
 })
 
 // --- BUG-12: the bash fingerprint carries the resolved target --------------

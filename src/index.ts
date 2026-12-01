@@ -80,7 +80,7 @@ export class VibeGuardService extends Service {
     let session: unknown
     try { session = sessions?.get?.(sessionId) } catch { return } // draft screen: no session yet
     if (session === undefined || session === null) return // plugin state only; no Session to move the knobs on
-    setApprovalPolicy(session as never, tier === 'deny' ? 'never' : 'ask')
+    setApprovalPolicy(session as never, 'ask')
     setSandboxMode(session as never, 'workspace-write')
   }
 }
