@@ -28,6 +28,12 @@ export const STRICT_TABLE: ClassTable = {
   network: 'ask', destructive: 'ask', secrets: 'deny', 'rule-write': 'ask',
 }
 
+/** Vibe Guard off: the host's own sandbox/approval rules decide. Only secrets and rule-write keep their guard. */
+export const OFF_TABLE: ClassTable = {
+  'read-only': 'auto', 'workspace-write': 'auto', exec: 'auto', 'outside-workspace': 'auto',
+  network: 'auto', destructive: 'auto', secrets: 'deny', 'rule-write': 'ask',
+}
+
 /** Default "steer" posture: work flows; only destructive and non-fetch network calls are stopped, and the model is asked to reflect first. */
 export const DEFAULT_TABLE: ClassTable = {
   'read-only': 'auto',
@@ -146,7 +152,7 @@ export class Policy {
         const reason = `auto: you asked for web research in your latest message, so a read-only fetch of ${input.host} is allowed for this turn.`
         return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
       }
-      if (!this.strict && !this.network.allowed(input.scope, input.host) && (isFetchOnly(input.command) || /^\s*(ssh|scp|sftp|mosh)\s/.test(input.command))) {
+      if (!this.strict && !this.network.allowed(input.scope, input.host) && (!/^\s*(curl|wget)\b/.test(input.command) || isFetchOnly(input.command)) && !/\bgit\s+push\b/.test(input.command)) {
         const reason = `auto: read-only fetch of ${input.host}.`
         return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
       }

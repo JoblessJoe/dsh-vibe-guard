@@ -38,8 +38,11 @@ import { classify, resolvePath } from './classifier.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier.ts'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
+
+const TIER_FILE = join(homedir(), '.dsh', 'vibe-guard-tier.json')
 
 export class VibeGuardService extends Service {
   static inject = ['sessions', 'approval', 'sessionProjections']
@@ -76,6 +79,10 @@ export class VibeGuardService extends Service {
    */
   apply(sessionId: string, tier: Tier): void {
     this.core.applyTier(tier)
+    // The tier survives a restart.
+    try { mkdirSync(dirname(TIER_FILE), { recursive: true }); writeFileSync(TIER_FILE, JSON.stringify({ tier })) } catch { /* best effort */ }
+    // Off must not touch the host knobs: the user's own pick (full access, read-only) stays.
+    if (tier !== 'auto') return
     const sessions = (this.ctx as { sessions?: { get?: (id: string) => unknown } }).sessions
     let session: unknown
     try { session = sessions?.get?.(sessionId) } catch { return } // draft screen: no session yet
@@ -94,6 +101,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
     (sessionId, text) => userText.isUserText(sessionId, text), userText)
   const core = service.core
+  try {
+    const saved = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier
+    if (saved === 'auto' || saved === 'ask') core.applyTier(saved)
+  } catch { /* no saved tier: default */ }
 
   // The reviewer: a separate short model call on the agent's own route. It sees ONLY the
   // user's typed messages, the call and the reason. Any failure falls back to `ask`.

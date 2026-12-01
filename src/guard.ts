@@ -6,7 +6,7 @@
  * @module dsh-vibe-guard/guard
  */
 
-import { Policy, DEFAULT_TABLE, STRICT_TABLE, type ClassTable } from './policy.ts'
+import { Policy, DEFAULT_TABLE, OFF_TABLE, type ClassTable } from './policy.ts'
 import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
 import type { Reflector } from './reflect.ts'
@@ -113,7 +113,7 @@ export class VibeGuard {
    * (`auto` is reserved for the Auto integration, `custom` cannot be persisted).
    */
   /** The tier the user selected. Reported as-is: the secrets deny tier is not the mode. */
-  private tier: 'auto' | 'ask' = 'ask' // `ask` = Vibe Guard off (strict table)
+  private tier: 'auto' | 'ask' = 'auto' // `ask` = Vibe Guard off
 
   /**
    * Apply a tier to the class table. The secrets deny tier is never lifted.
@@ -130,7 +130,7 @@ export class VibeGuard {
       // A `deny` tier is the headless stance: the approval policy is `never`, so a
       // class that would ask has nobody to answer it. The table still says ask — the
       // policy resolves it — because a deny here is an escalation, not a silent block.
-      this.policy.table[cls as keyof typeof this.policy.table] = (tier === 'ask' ? STRICT_TABLE : DEFAULT_TABLE)[cls as keyof ClassTable]
+      this.policy.table[cls as keyof typeof this.policy.table] = (tier === 'ask' ? OFF_TABLE : DEFAULT_TABLE)[cls as keyof ClassTable]
     }
     return this.view('current')
   }
