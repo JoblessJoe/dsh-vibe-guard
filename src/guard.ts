@@ -12,6 +12,8 @@ import { NetworkGate } from './network.ts'
 import { CapabilityRegistry, type Capability } from './capabilities.ts'
 import { SECRET_PREFIXES } from './classifier.ts'
 import { Audit, type Decision } from './audit.ts'
+import { RuleStore, type Rule } from './rules.ts'
+import type { UserTextTracker } from './user-text.ts'
 
 /** Tools whose arguments carry a command string. */
 export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
@@ -27,6 +29,8 @@ export interface VibeGuardView {
   grants: Array<{ fingerprint: string; scope: string; expiresAt: number | null; source: 'user' | 'approval' }>
   capabilityGrants: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; grantedAt: number; expiresAt: number | null; source: 'user' | 'approval' }>
   pending: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; at: number }>
+  /** User rules: confirmed ones are authority, proposed ones are only a request. */
+  rules: Rule[]
   ledger: Array<{ id: string; at: number; tool: string; command: string; fingerprint: string; outcome: Outcome; reason: string; provenance: string }>
   decisions: Array<{ id: string; at: number; session: string; tool: string; command: string; fingerprint: string; cls: string; outcome: Outcome; reason: string; provenance: string }>
   revoke(fingerprint: string): boolean
@@ -44,29 +48,47 @@ export class VibeGuard {
   readonly network = new NetworkGate()
   readonly capabilities = new CapabilityRegistry()
   readonly audit = new Audit()
+  /** User rules. Only a confirmed call writes one; the store is the only writer. */
+  readonly rules: RuleStore
+  /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
+  readonly userText: UserTextTracker | null
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
-  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string }>()
+  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string }>()
+  /** callId → the rule that call proposed, so the confirmed call can be written. */
+  readonly rulesByCall = new Map<string, string>()
 
-  constructor(table: ClassTable = DEFAULT_TABLE) {
-    this.policy = new Policy(this.ledger, this.network, this.capabilities, table)
+  constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
+    this.rules = rules ?? new RuleStore()
+    this.userText = userText
+    this.policy = new Policy(this.ledger, this.network, this.capabilities, table, this.rules)
   }
 
+  /** Revoke a grant, a capability grant, or a rule. A rule is revoked by its id. */
   revoke(fingerprint: string): boolean {
-    return this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint)
+    return this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint) || this.rules.revoke(fingerprint)
+  }
+
+  /** A rule is revoked by id, and only through the user's own action. */
+  revokeRule(id: string): boolean {
+    return this.rules.revoke(id)
   }
 
   view(session: string): VibeGuardView {
     const scope = this.ledger.view(session)
     const caps = this.capabilities.view(session)
+    const rules = this.rules.view(session)
     return {
       mode: this.currentTier(),
       classes: this.policy.table,
-      denyList: SECRET_PREFIXES.map((p) => p),
+      // Secrets prefixes plus the user's confirmed deny / never-read targets: the
+      // deny tier is what a rule can add to, never what it can lift.
+      denyList: [...SECRET_PREFIXES, ...rules.filter((r) => r.confirmed && r.effect !== 'allow' && r.target !== null).map((r) => r.target as string)],
       networkAllowlist: this.network.view(session),
       grants: scope.grants,
       capabilityGrants: caps.grants,
       pending: caps.pending,
+      rules,
       ledger: scope.ledger,
       decisions: this.audit.view(session),
       revoke: (fingerprint: string) => this.revoke(fingerprint),
@@ -93,7 +115,9 @@ export class VibeGuard {
   applyTier(tier: 'auto' | 'ask' | 'deny'): VibeGuardView {
     this.tier = tier
     for (const cls of Object.keys(this.policy.table)) {
-      if (cls === 'secrets') continue
+      // secrets is never lifted; rule-write can never be auto, so a tier change
+      // must not make the rule tool self-approving.
+      if (cls === 'secrets' || cls === 'rule-write') continue
       this.policy.table[cls as keyof typeof this.policy.table] = tier === 'auto' ? 'auto' : DEFAULT_TABLE[cls as keyof ClassTable]
     }
     return this.view('current')

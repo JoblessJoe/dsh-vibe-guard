@@ -81,7 +81,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "validate": "node scripts/validate-registration.mjs",
-    "test": "node --import tsx --test tests/gate.spec.ts tests/acceptance.spec.ts tests/pipeline.spec.ts tests/routes.spec.ts tests/fixes.spec.ts"
+    "test": "node --import tsx --test tests/gate.spec.ts tests/acceptance.spec.ts tests/pipeline.spec.ts tests/routes.spec.ts tests/fixes.spec.ts tests/rules.spec.ts"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

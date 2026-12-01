@@ -56,6 +56,24 @@ export interface Grant {
   source: 'user' | 'approval'
 }
 
+/** One user rule. `confirmed` is false while the call is only a proposal. */
+export interface RuleEntry {
+  id: string
+  at: number
+  action: string
+  target: string | null
+  effect: 'allow' | 'deny' | 'never-read'
+  scope: 'session' | 'project'
+  scopeKey: string
+  expiresAt: number | null
+  /** The user's own wording. */
+  text: string
+  /** The agent's phrasing, kept separate. */
+  request: string
+  confirmed: boolean
+  provenance: 'user-confirmed' | 'agent-proposed'
+}
+
 export interface NetworkAllow {
   domain: string
   grantedAt: number
@@ -74,6 +92,8 @@ export interface VibeGuardView {
   grants: Grant[]
   capabilityGrants: CapabilityGrant[]
   pending: PendingRequest[]
+  /** User rules: confirmed ones are authority, proposed ones are only a request. */
+  rules: RuleEntry[]
   ledger: LedgerEntry[]
   decisions: DecisionEntry[]
   revoke(fingerprint: string): boolean

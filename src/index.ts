@@ -30,17 +30,27 @@ import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
 import { createGate, createAnswerer } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
+import { RuleStore, type SourceCheck } from './rules.ts'
+import { UserTextTracker } from './user-text.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 export class VibeGuardService extends Service {
   static inject = ['sessions', 'approval', 'sessionProjections']
 
   readonly core: VibeGuard
 
-  constructor(ctx: Context, table: ClassTable) {
+  constructor(
+    ctx: Context,
+    table: ClassTable,
+    rulesFile: string | null = null,
+    isUserText: SourceCheck = () => true,
+    userText: UserTextTracker | null = null,
+  ) {
     super(ctx, 'vibeGuard')
-    this.core = new VibeGuard(table)
+    this.core = new VibeGuard(table, new RuleStore(rulesFile, isUserText), userText)
   }
 
   revoke(fingerprint: string): boolean {
@@ -73,9 +83,20 @@ export class VibeGuardService extends Service {
 export const name = 'dsh-vibe-guard'
 export const inject = ['tools', 'connection']
 
-export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
-  const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE)
+export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string } = {}) {
+  const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
+  const userText = new UserTextTracker()
+  const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
+    (sessionId, text) => userText.isUserText(sessionId, text), userText)
   const core = service.core
+
+  // 0. The user's own words, as they enter the Session log. Only `source.kind ===
+  //    'user'` counts — a rule written from a file, a tool result, or a web page is
+  //    injected content and is rejected.
+  ctx.on('session/event', (session: any, event: any) => {
+    if (event?.type !== 'user/message') return
+    userText.record(String(session?.id ?? ''), event.data)
+  })
 
   // 1. The vibe-check stage.
   ctx.on('tools/pre-execute', createGate(core))
@@ -123,7 +144,7 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
 
   // Every tool needs output { schema, render } or register() throws and NO session
   // opens in dsh-web. Validated by scripts/validate-registration.mjs.
-  const executes: Record<string, (args: Record<string, unknown>) => unknown> = {
+  const executes: Record<string, (args: Record<string, unknown>, exec?: any) => unknown> = {
     vibe_guard_status: (args) => {
       const scope = typeof args.session === 'string' ? args.session : 'current'
       const view = core.view(scope)
@@ -143,6 +164,17 @@ export function apply(ctx: Context, config: { table?: ClassTable } = {}) {
       revoked: core.revoke(String(args.fingerprint ?? '')),
       fingerprint: String(args.fingerprint ?? ''),
     }),
+    // The body runs only after the user confirmed the call, so this is the
+    // confirmed-call path. A rule the user did not write is rejected.
+    vibe_guard_rule: (args, exec: any) => {
+      const scope = exec?.agent?.session?.id ?? 'current'
+      const callId = exec?.callId
+      const id = callId !== undefined ? core.rulesByCall.get(callId) : undefined
+      const rule = id !== undefined ? core.rules.view().find((r) => r.id === id) : undefined
+      if (rule === undefined) return { ok: false, code: 'noRule' }
+      if (!rule.confirmed) return { ok: false, code: 'notConfirmed' }
+      return { ok: true, rule }
+    },
   }
 
   for (const tool of TOOL_DEFINITIONS) {

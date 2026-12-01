@@ -20,6 +20,7 @@ export type EffectClass =
   | 'destructive'
   | 'secrets'
   | 'exec'
+  | 'rule-write'
 
 /** Strictness order. The strictest class in a compound command wins. */
 export const CLASS_STRICTNESS: EffectClass[] = [
@@ -29,8 +30,16 @@ export const CLASS_STRICTNESS: EffectClass[] = [
   'outside-workspace',
   'network',
   'destructive',
+  'rule-write',
   'secrets',
 ]
+
+/**
+ * The tool that writes rules. Its own class is `rule-write`, which can never be
+ * auto-allowed: the agent may propose a rule, only a confirmed call writes one.
+ * Enforced in Policy.resolve, not by prompt politeness.
+ */
+export const RULE_TOOL = 'vibe_guard_rule'
 
 export interface ClassifiedCall {
   /** The tool the call came from. */
@@ -39,6 +48,8 @@ export interface ClassifiedCall {
   cls: EffectClass
   /** Normalized command AST fingerprint — the scope of an "always allow". */
   fingerprint: string
+  /** The normalized command AST without tool, paths and hosts — what a rule action is matched against. */
+  commandPart: string
   /** Subcommands the parser split the string into (one unit if unparseable). */
   parts: string[]
   /** Paths the call touches, resolved absolute. */
@@ -213,12 +224,15 @@ export function classify(
   const home = process.env.HOME ?? ''
 
   if (!command && directPath) {
-    const p = resolvePath(directPath, home)
+    // A relative tool path resolves against the workspace root, exactly like a
+    // bash argument — otherwise `write reports/a.md` is misread as outside-workspace.
+    const p = resolvePath(resolveRelative(directPath, workspaceRoot), home)
     const cls = classifyPath(p, workspaceRoot)
     return {
       tool,
       cls,
       fingerprint: `${tool}:${p}`,
+      commandPart: tool,
       parts: [`${tool} ${directPath}`],
       paths: [p],
       hosts: [],
@@ -231,6 +245,9 @@ export function classify(
   let cls: EffectClass = 'read-only'
   const paths: string[] = []
   const hosts: string[] = []
+
+  // The rule tool is its own class and can never be auto-allowed.
+  if (tool === RULE_TOOL) cls = 'rule-write'
 
   for (const part of parts) {
     const argv = words(part)
@@ -290,13 +307,14 @@ export function classify(
   // Fingerprint = normalized AST + resolved targets (PLAN §4.5). Without the
   // resolved target, a grant for `cp a b` carries over when `b` resolves
   // somewhere else.
+  const commandPart = opaque ? command.trim() : parts.map((p) => words(p).join(' ')).sort().join(' ; ')
   const fingerprint = opaque
     ? `${tool}:opaque:${command.trim()}`
-    : `${tool}:${parts.map((p) => words(p).join(' ')).sort().join(' ; ')}` +
+    : `${tool}:${commandPart}` +
       (paths.length > 0 ? ` @ ${[...new Set(paths)].sort().join(', ')}` : '') +
       (hosts.length > 0 ? ` -> ${[...new Set(hosts)].sort().join(', ')}` : '')
 
-  return { tool, cls, fingerprint, parts, paths, hosts, opaque, summary: command.trim() || tool }
+  return { tool, cls, fingerprint, commandPart, parts, paths, hosts, opaque, summary: command.trim() || tool }
 }
 
 /** Class one resolved path against the workspace root. */

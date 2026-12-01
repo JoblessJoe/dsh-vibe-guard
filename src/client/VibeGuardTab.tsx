@@ -141,6 +141,30 @@ export function VibeGuardTab({ useVibeGuard, revoke, setTier, t }: VibeGuardTabP
           </ul>}
       </Section>
 
+      <Section title={t('section.rules')} hint={t('rules.hint')}>
+        {view.rules.length === 0
+          ? <p style={S.muted}>{t('empty.rules')}</p>
+          : <ul style={S.list}>
+            {view.rules.map(r => (
+              <li key={r.id} style={S.line}>
+                <span style={S.outcome}>{r.confirmed ? t('rule.confirmed') : t('rule.proposed')}</span>
+                <span style={S.command}>
+                  <code style={S.code}>{r.effect}</code> {r.text}
+                  {r.target !== null ? <span style={S.meta}> · {r.target}</span> : null}
+                </span>
+                <span style={S.meta}>
+                  {r.scope} · {t('decision.provenance')}: {r.provenance}
+                  {r.expiresAt !== null ? ` · ${t('grant.expires')} ${fmtTime(r.expiresAt)}` : ` · ${t('grant.never')}`}
+                </span>
+                <button type="button" style={S.dangerBtn} onClick={async () => { if (!(await revoke(r.id))) setFailed(v => new Set([...v, r.id])) }}>
+                  {t('revoke')}
+                </button>
+                {failed.has(r.id) ? <span style={S.errText}>{t('revoke.failed')}</span> : null}
+              </li>
+            ))}
+          </ul>}
+      </Section>
+
       <Section title={t('section.denyList')}>
         {view.denyList.length === 0
           ? <p style={S.muted}>{t('empty.denyList')}</p>

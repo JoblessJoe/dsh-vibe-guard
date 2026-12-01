@@ -43,10 +43,11 @@ Outcome precedence is fixed: **deny > trust ledger > class default**.
 | `network` | **ask** | `curl`, `wget`, `nc`, `ssh`, `pip/npm install`, `git push/fetch/pull` |
 | `destructive` | **ask** | `rm`, `git reset --hard`, `git clean -fd`, `dd`, `mkfs`, `chmod -R`, `sudo` |
 | `secrets` | **deny** | `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, credential files |
+| `rule-write` | **ask, never auto** | the `vibe_guard_rule` tool itself — a rule is written only by a confirmed call |
 
 Per-class tri-state override (`auto` / `ask` / `deny`) is user-configurable, **but a
 class set to `auto` can never lift the secrets deny tier or a network domain that is
-not on the allowlist.**
+not on the allowlist**, and `rule-write` can never be `auto` at all.
 
 Compound commands (`a && rm -rf x`) are split and classified per subcommand, taking the
 **strictest** result. Anything containing variables, command substitution, redirection,
@@ -126,11 +127,24 @@ expiry; any change of host, service, or flag re-asks.
 Each tool declares `read` / `write:<path>` / `net:<domains>` / `exec` at registration.
 Grants are per-session, shown in the UI, and every decision is logged to the audit.
 
+### Rules (v0.2)
+The agent may **propose** a rule; only a confirmed call writes one. That is enforced by
+the gate, not by prompt politeness: `vibe_guard_rule` is classed `rule-write`, which can
+never be auto-allowed, so every rule call is a user confirmation.
+
+- Authority is the confirmed call, not the paraphrase: the user's own wording is stored as
+  the rule text, the agent's phrasing stays as the request. Text that came from a file, a
+  tool result, or a web page is rejected — only `source.kind === 'user'` text counts.
+- `allow` is keyed on the exact action (never a glob); `deny` / `never-read` add a path
+  prefix or host to the deny tier, which nothing can lift — not a later allow rule, not a
+  tier change. Only the user revokes.
+- Persisted append-only under `~/.dsh/vibe-guard-rules.jsonl`, so rules survive a restart.
+
 ### Frontend
 - Right-sidebar **Vibe Guard** tab — the only frontend seat: tier buttons (auto / ask /
   deny) that move the real knobs (`setSandboxMode` + `setApprovalPolicy`) through the
-  host route, plus trust ledger, active grants with expiry, secrets deny-list, domain
-  allowlist, decision log, and revoke buttons.
+  host route, plus trust ledger, active grants with expiry, rules (proposed vs confirmed),
+  secrets deny-list, domain allowlist, decision log, and revoke buttons.
 - The host `/permission` command is **not** decorated: dsh 0.2.2 already decorates it
   (`ui-permission-presets`), and a second decoration throws and stopped dsh-web from
   booting. `/permission <preset>` keeps working as the host implements it.
@@ -164,10 +178,17 @@ node --import tsx --test tests/acceptance.spec.ts
 5. "Always allow" for one command **does not cover a different parsed command**
    (`rm -rf build/` approved → `rm -rf ../data` still asks).
 
+6. A rule the agent proposes **without a user confirmation creates no rule**; a confirmed
+   rule auto-passes the calls it covers, and a user deny rule beats an allow rule.
+
 Plus: compound commands take the strictest class; unparseable commands → ask; no
 answerer → fail closed; every tool registration validates against the real
 `ToolsService.register` (`node scripts/validate-registration.mjs`) — a tool without
 `output: { schema, render }` would stop every session from opening.
+
+```sh
+node --import tsx --test tests/rules.spec.ts   # the rule path (T1)
+```
 
 ---
 
