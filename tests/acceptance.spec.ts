@@ -41,6 +41,7 @@ function decide(h, tool, args, scope = 's1') {
     host: call.hosts[0] ?? null,
     tool,
     command: call.summary,
+    opaque: call.opaque,
   }) }
 }
 
