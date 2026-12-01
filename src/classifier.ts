@@ -9,8 +9,8 @@
  * @module dsh-vibe-guard/classifier
  */
 
-import { lstatSync, realpathSync } from 'node:fs'
-import { resolve as pathResolve } from 'node:path'
+import { lstatSync, readlinkSync } from 'node:fs'
+import { dirname, resolve as pathResolve } from 'node:path'
 
 export type EffectClass =
   | 'read-only'
@@ -366,14 +366,27 @@ export function isSecretPath(path: string, home = process.env.HOME ?? ''): boole
   return matchesSecretName(path.split('/').pop() ?? '')
 }
 
-/** Resolve a path, rejecting a symlinked target, matching how sandbox-policy does it. */
+/**
+ * Resolve a path, following symlinks. `realpathSync` throws when the target does not
+ * exist yet, which is exactly the case a deny check must catch: a workspace symlink
+ * pointing at `~/.ssh/id_ed25519` before the file exists. So the chain is followed
+ * manually, one hop at a time, with relative link targets resolved against the link's
+ * own directory. Bounded so a symlink loop cannot hang the classifier.
+ */
 export function resolvePath(p: string, home = process.env.HOME ?? ''): string {
   const expanded = p.startsWith('~') ? (home + p.slice(1)) : p
-  const abs = expanded.startsWith('/') ? expanded : `/${expanded}`
-  try {
-    if (lstatSync(abs).isSymbolicLink()) return realpathSync(abs)
-  } catch {
-    /* not present yet — resolve textually, which is what the deny check needs */
+  let abs = expanded.startsWith('/') ? expanded : `/${expanded}`
+  for (let hop = 0; hop < 16; hop++) {
+    let link: string
+    try {
+      if (!lstatSync(abs).isSymbolicLink()) break
+      link = readlinkSync(abs)
+    } catch {
+      /* not present yet — the textual path is what the deny check needs */
+      break
+    }
+    const target = link.startsWith('/') ? link : pathResolve(dirname(abs), link)
+    abs = target
   }
   return abs
 }

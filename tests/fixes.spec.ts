@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { classify, isSecretPath, normalizeHost } from '../src/classifier.ts'
+import { classify, isSecretPath, normalizeHost, resolvePath as realResolve } from '../src/classifier.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 import { Policy, DEFAULT_TABLE } from '../src/policy.ts'
 import { TrustLedger } from '../src/ledger.ts'
@@ -21,8 +21,9 @@ import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { resolve as pathResolve } from 'node:path'
+import { mkdirSync, symlinkSync, unlinkSync, rmdirSync } from 'node:fs'
 const resolveRelativeForTest = (root: string, raw: string) => pathResolve(root, raw)
-
+const realResolveForTest = (p: string) => realResolve(p)
 const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
 const HOME = '/home/jo'
 const resolvePath = (p: string) => p
@@ -253,4 +254,25 @@ test('BUG-17: git config writes — global config is outside the workspace', () 
   const global = decide(h, 'bash', { command: 'git config --global user.email jo@example.com' })
   assert.equal(global.call.cls, 'outside-workspace', '~/.gitconfig is outside the workspace')
   assert.equal(global.resolution.mode, 'ask')
+})
+
+// --- BUG-29: the gate must follow a symlink, not resolve it textually -------
+test('BUG-29: a symlinked path resolves to its target, so a symlink into ~/.ssh is secrets', () => {
+  const dir = `/tmp/vibe-guard-symlink-${process.pid}`
+  const link = `${dir}/key`
+  mkdirSync(dir, { recursive: true })
+  try {
+    symlinkSync('/home/jo/.ssh/id_ed25519', link)
+    assert.equal(realResolve(link), '/home/jo/.ssh/id_ed25519', 'the symlink is followed, not returned as-is')
+    const h = harness()
+    const call = classify('read', { file_path: link }, WORKSPACE, realResolve)
+    assert.equal(call.cls, 'secrets', 'a workspace symlink pointing at a secrets path is denied')
+    assert.equal(h.policy.resolve({
+      cls: call.cls, fingerprint: call.fingerprint, scope: 's1', host: null, tool: 'read',
+      command: call.summary, capability: capabilityFor(call.cls, call.paths[0] ?? null),
+    }).mode, 'deny')
+  } finally {
+    try { unlinkSync(link) } catch { /* nothing to clean */ }
+    try { rmdirSync(dir) } catch { /* nothing to clean */ }
+  }
 })
