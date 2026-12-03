@@ -493,3 +493,13 @@ test('BUG-29: a symlinked path resolves to its target, so a symlink into ~/.ssh 
     try { rmdirSync(dir) } catch { /* nothing to clean */ }
   }
 })
+
+test('public keys are not secrets: ~/.ssh/id_ed25519.pub is readable, the private key is still denied', () => {
+  assert.equal(isSecretPath('/home/u/.ssh/id_ed25519.pub', '/home/u'), false)
+  assert.equal(isSecretPath('/home/u/.ssh/id_ed25519', '/home/u'), true)
+})
+
+test('cat of a public key is not a secrets-class call', () => {
+  const c = classify('bash', { command: 'cat ~/.ssh/id_ed25519.pub' }, '/tmp/ws', (p) => realResolve(p, '/home/u'))
+  assert.notEqual(c.cls, 'secrets')
+})
