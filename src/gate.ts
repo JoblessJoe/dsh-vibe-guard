@@ -79,6 +79,9 @@ export function createGate(guard: VibeGuard) {
       return { kind: 'ask', reason: `escalate: the agent asks to run a blocked command: ${target} — its reason: ${String(a.reason ?? '(none)')}` }
     }
 
+    // Intervene only when the Vibe Guard preset is selected: tier not off AND the host sandbox is its preset.
+    if (guard.currentTier() === 'ask' || !guard.hostIsPreset(exec.agent?.session?.id ?? 'session:anonymous')) return next()
+
     const args = (exec.arguments ?? {}) as Record<string, unknown>
     // The agent asked dsh to lift the sandbox: a host prompt nobody answers in an unattended run.
     // Vibe Guard already covers the risk, so steer the agent to retry plainly.
