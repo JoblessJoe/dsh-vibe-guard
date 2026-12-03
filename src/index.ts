@@ -93,7 +93,7 @@ export class VibeGuardService extends Service {
 }
 
 export const name = 'dsh-vibe-guard'
-export const inject = ['tools', 'llm', 'sessions']
+export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy']
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
@@ -139,6 +139,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   })
 
   // 1. The vibe-check stage.
+  core.hostIsPreset = (sessionId) => {
+    try {
+      const sp = (ctx as any).sandboxPolicy
+      const session = (ctx as any).sessions?.get?.(sessionId)
+      return ((session ? sp.overrideOf(session) : null) ?? sp.defaultMode) === 'workspace-write'
+    } catch { return true }
+  }
   ctx.on('tools/pre-execute', createGate(core))
 
   // 2. Answerer observer: the pipeline resolves `ask` through ctx.approval, so this

@@ -64,6 +64,8 @@ export class VibeGuard {
   readonly userText: UserTextTracker | null
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
   reflect: Reflector | null = null
+  /** True while the host sandbox is the Vibe Guard preset (workspace-write). Any other pick (full access, read-only) is the user's own, so the guard stands down. */
+  hostIsPreset: (sessionId: string) => boolean = () => true
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
   readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string }>()
