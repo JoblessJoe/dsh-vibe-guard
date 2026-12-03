@@ -513,11 +513,13 @@ const LOOSE_SECRET = [/credentials/i, /secrets/i, /token/i, /apikey/i, /api[_-]?
 
 /** Whether a bare file name is a secrets filename (`.env`, `token.txt`, `secrets.json`). */
 export function matchesSecretName(base: string, loose = true): boolean {
+  if (base.endsWith('.pub')) return false // public key
   return SECRET_PATTERNS.some((re) => re.test(base)) || (loose && LOOSE_SECRET.some((re) => re.test(base)))
 }
 
 /** Whether a resolved absolute path belongs to the secrets deny tier. */
 export function isSecretPath(path: string, home = process.env.HOME ?? '', loose = true): boolean {
+  if (path.endsWith('.pub')) return false // an SSH/GPG public key is meant to be shared; only the private half is a secret
   for (const prefix of SECRET_PREFIXES) {
     if (home !== '' && (path === home + prefix || path.startsWith(home + prefix + '/'))) return true
     // A root-level home (e.g. /root/.ssh) when the home is not the one passed in.
