@@ -12,11 +12,10 @@
  * @module dsh-vibe-guard/gate
  */
 
-import { CATASTROPHIC } from './reflect.ts'
 import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
-import { ESCALATE_TOOL, REFLECT_MESSAGE } from './reflect.ts'
+import { ESCALATE_TOOL } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { resolve as pathResolve } from 'node:path'
@@ -87,13 +86,6 @@ export function createGate(guard: VibeGuard) {
     const root = session?.header?.cwd ?? process.cwd()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
     const scope = session?.id ?? 'session:anonymous'
-    // The agent asked dsh to lift the sandbox: a host prompt nobody answers in an unattended run.
-    // Steer it to retry plainly — but only when a plain run can work. An unparseable command or an
-    // outside-workspace target needs the lift (the sandbox is read-only there): fall through to the user.
-    if (isCommand && !guard.policy.strict && args.sandbox_permissions === 'danger-full-access'
-      && !call.opaque && call.insideWorkspace && call.cls !== 'outside-workspace') {
-      return { kind: 'deny', reason: 'Vibe Guard [automatic, not from the user]: no sandbox escalation needed. Re-run the same command without sandbox_permissions; Vibe Guard checks dangerous commands itself.' }
-    }
     const host = call.hosts[0] ?? null
     const capability = capabilityFor(call.cls, call.paths[0] ?? host)
 
@@ -148,22 +140,13 @@ export function createGate(guard: VibeGuard) {
     }
     if (resolution.mode === 'auto') return next()
 
-    // Soft block: bounce once, then a reviewer verdict, else the user.
+    // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
     if (guard.reflect !== null && SOFT.has(call.cls) && !isRule) {
       const v = guard.reflect.takeVerdict(scope, call.fingerprint)
       if (v === 'allow') {
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
         return next()
-      }
-      if (v === undefined) {
-        if (guard.reflect.firstBlock(scope, call.fingerprint)) return { kind: 'deny', reason: `${resolution.reason} ${REFLECT_MESSAGE}` }
-        // Second, identical attempt: the model has reflected and insists. Most things then run; only catastrophic ones go on to the user.
-        if (!CATASTROPHIC.test(call.summary)) {
-          guard.audit.record({ ...decision, outcome: 'auto', provenance: 'class-default',
-            reason: 'auto: the agent was paused once to reflect and ran the same command again.' })
-          return next()
-        }
       }
     }
 
