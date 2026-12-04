@@ -122,3 +122,12 @@ test('non-policy tools pass through untouched', async () => {
   assert.equal(d.kind, 'allow')
   assert.equal(g.audit.size, 0, 'tools outside the fence are not classified')
 })
+
+test('sandbox lift: denied when a plain run works, passed on when the target is outside the workspace', async () => {
+  const g = new VibeGuard({ ...STRICT_TABLE, exec: 'auto' })
+  const gate = createGate(g)
+  const lift = (command: string) => ({ ...exec('bash', command), arguments: { command, sandbox_permissions: 'danger-full-access' } })
+  assert.equal((await gate(lift('ls -la'), allowNext)).kind, 'deny')
+  assert.notEqual((await gate(lift('cp a.txt /home/jo/other/b.txt'), allowNext)).kind, 'deny', 'outside target: a plain retry cannot work')
+  assert.notEqual((await gate(lift('node -e "require(\'fs\').writeFileSync(process.argv[1],1)"'), allowNext)).kind, 'deny', 'unparseable: cannot prove a plain run works')
+})
