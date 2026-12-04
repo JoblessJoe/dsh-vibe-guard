@@ -23,21 +23,18 @@ function setup(verdict: 'allow' | 'ask' = 'allow') {
   return { g, run, t }
 }
 
-test('soft block: bounce once, reviewer allow lets exactly one retry through', async () => {
+test('soft block: no bounce; reviewer allow lets exactly one retry through', async () => {
   const { g, run } = setup('allow')
   const cmd = 'mkfs.ext4 /dev/sdb1'
-  const first = await run('bash', { command: cmd })
-  assert.equal(first.kind, 'deny')
-  assert.match((first as any).reason, /SAFETY CHECK/)
+  assert.equal((await run('bash', { command: cmd })).kind, 'ask', 'no bounce: straight to the user')
   assert.equal(await g.reflect!.justify({ scope: 's1', command: cmd, cls: 'destructive', reason: 'user asked', userMessages: [] }, fpOf(cmd)), 'allow')
   assert.equal((await run('bash', { command: cmd })).kind, 'allow')
   assert.equal((await run('bash', { command: cmd })).kind, 'ask', 'one-shot: the next retry asks the user')
 })
 
-test('soft block: reviewer ask sends the retry to the user; a bounce happens only once', async () => {
+test('soft block: reviewer ask sends the call to the user', async () => {
   const { g, run } = setup('ask')
   const cmd = 'mkfs.ext4 /dev/sdb2'
-  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
   await g.reflect!.justify({ scope: 's1', command: cmd, cls: 'destructive', reason: 'x', userMessages: [] }, fpOf(cmd))
   assert.equal((await run('bash', { command: cmd })).kind, 'ask')
   assert.equal((await run('bash', { command: cmd })).kind, 'ask')
@@ -79,9 +76,8 @@ test('parseVerdict fails to ask', () => {
   assert.equal(parseVerdict('{"decision":"maybe"}'), 'ask')
 })
 
-test('steer: a non-catastrophic soft block is paused once, then the identical retry runs', async () => {
+test('a soft block goes straight to the user, with no bounce', async () => {
   const { run } = setup('ask')
   const cmd = 'cp a.txt /tmp/elsewhere/c.txt && git reset --hard'
-  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
-  assert.equal((await run('bash', { command: cmd })).kind, 'allow')
+  assert.equal((await run('bash', { command: cmd })).kind, 'ask')
 })
