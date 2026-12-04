@@ -83,15 +83,17 @@ export function createGate(guard: VibeGuard) {
     if (guard.currentTier() === 'ask' || !guard.hostIsPreset(exec.agent?.session?.id ?? 'session:anonymous')) return next()
 
     const args = (exec.arguments ?? {}) as Record<string, unknown>
-    // The agent asked dsh to lift the sandbox: a host prompt nobody answers in an unattended run.
-    // Vibe Guard already covers the risk, so steer the agent to retry plainly.
-    if (isCommand && !guard.policy.strict && args.sandbox_permissions === 'danger-full-access') {
-      return { kind: 'deny', reason: 'Vibe Guard [automatic, not from the user]: no sandbox escalation needed. Re-run the same command without sandbox_permissions; Vibe Guard checks dangerous commands itself.' }
-    }
     const session = exec.agent?.session
     const root = session?.header?.cwd ?? process.cwd()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
     const scope = session?.id ?? 'session:anonymous'
+    // The agent asked dsh to lift the sandbox: a host prompt nobody answers in an unattended run.
+    // Steer it to retry plainly — but only when a plain run can work. An unparseable command or an
+    // outside-workspace target needs the lift (the sandbox is read-only there): fall through to the user.
+    if (isCommand && !guard.policy.strict && args.sandbox_permissions === 'danger-full-access'
+      && !call.opaque && call.insideWorkspace && call.cls !== 'outside-workspace') {
+      return { kind: 'deny', reason: 'Vibe Guard [automatic, not from the user]: no sandbox escalation needed. Re-run the same command without sandbox_permissions; Vibe Guard checks dangerous commands itself.' }
+    }
     const host = call.hosts[0] ?? null
     const capability = capabilityFor(call.cls, call.paths[0] ?? host)
 
