@@ -52,6 +52,11 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   error, timeout, odd output — **blocks the call outright**; there is no prompt to fall back to.
 - **Two floors the reviewer can never override:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`,
   force-push, `shutdown`…) skip it and are blocked; secrets and your deny rules are never reviewable.
+- **The rulesheet (new v0.4.0):** standing `allow` / `deny` / `environment` rules you configure under
+  `autoReview.rulesheet`. The reviewer checks them FIRST — an allow rule is a standing authorization
+  (you already decided, so it allows without re-litigating), a deny rule a standing refusal. The
+  built-in rule **writing the agent's own memory files is always allowed** is always present and
+  cannot be removed (BUG-35: a blocked memory write silently loses knowledge the user asked to keep).
 - **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing (blocks, no
   prompts). Per-session cap (default 50) is the runaway guard. Retries of the same blocked command
   reuse the stored verdict (no second model call).
