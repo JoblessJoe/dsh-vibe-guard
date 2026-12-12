@@ -33,7 +33,7 @@ import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
-import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, type ReviewInput } from './reflect.ts'
+import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, BUILTIN_RULES, type ReviewInput } from './reflect.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
@@ -69,6 +69,13 @@ export interface AutoReviewConfig {
   maxPerSession?: number
   /** Consecutive reviewer failures after which the session stops auto-reviewing. Default 3. */
   maxConsecutiveFailures?: number
+  /**
+   * The rulesheet: standing allow / deny / environment rules the user wrote for
+   * the reviewer. An allow rule is a standing authorization (the user already
+   * decided), a deny rule a standing refusal. The built-in memory rule is always
+   * present and cannot be removed. Merged with BUILTIN_RULES at review time.
+   */
+  rulesheet?: { allow?: string[]; deny?: string[]; environment?: string[] }
 }
 
 export class VibeGuardService extends Service {
@@ -177,6 +184,14 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const reviewProvider = autoReviewCfg.provider
   const reviewModel = autoReviewCfg.model
   const reviewTimeoutMs = autoReviewCfg.timeoutMs ?? 15_000
+  // The rulesheet: the user's standing rules merged over the built-in ones. The
+  // built-in memory rule is always present — config cannot remove it, only add.
+  const rs = autoReviewCfg.rulesheet ?? {}
+  const rulesheet = {
+    allow: [...BUILTIN_RULES.allow, ...(rs.allow ?? [])],
+    deny: [...(rs.deny ?? [])],
+    environment: [...(rs.environment ?? [])],
+  }
   core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal) => {
     const exec = core.execByScope.get(input.scope)
     const header = exec?.agent?.session?.requestHeader?.() as { config?: { provider?: string; model?: string } } | undefined
@@ -208,7 +223,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     } finally {
       clearTimeout(timer)
     }
-  }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50)
+  }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50, rulesheet)
 
   // 0. The user's own words, as they enter the Session log. Only `source.kind ===
   //    'user'` counts — a rule written from a file, a tool result, or a web page is
