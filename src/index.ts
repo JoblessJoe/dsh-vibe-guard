@@ -230,7 +230,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // 2. Answerer observer: the pipeline resolves `ask` through ctx.approval, so this
   //    is the only seam that can see what was actually decided. It records the
   //    decision and the domain grant, then delegates to the terminal answerer.
-  ctx.on('approval/request', createAnswerer(core))
+  //    `prepend` is REQUIRED: the SDK server's forwarder (registered at boot,
+  //    before any plugin) answers by relaying to the UI and never calls next(),
+  //    so a normally-registered listener sits behind it and never fires. The
+  //    mobile plugin hit the same thing and documents it in its approvals.js.
+  ctx.on('approval/request', createAnswerer(core), { prepend: true })
 
   // 2. Capability declaration. There is no `tools/register` event — the registry
   //    emits `tools/change` — so declarations are recorded for tools this plugin
