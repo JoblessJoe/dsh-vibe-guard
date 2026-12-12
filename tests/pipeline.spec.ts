@@ -79,13 +79,13 @@ test('read-only call reaches the tool body without prompting', async () => {
   assert.equal(h.core.audit.view('s1')[0].outcome, 'auto')
 })
 
-test('write outside the workspace asks and fails closed without an answerer', async () => {
+test('write outside the workspace is blocked without a prompt in the auto tier', async () => {
   const h = harness('unavailable')
   const out = await h.run('write', { file_path: '/home/jo/other/x.ts' })
   assert.equal(out.kind, 'post-result')
   assert.equal(out.result.isError, true)
-  assert.match(textOf(out.result), /no approval channel/, 'fail closed, never auto-allow')
-  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask', 'the gate asked; the pipeline resolved it')
+  assert.match(textOf(out.result), /rejected/, 'no prompt exists in the auto tier: blocked outright')
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask', 'the gate asked; the answerer resolved it as a block')
   assert.match(h.core.audit.view('s1')[0].reason, /outside-workspace/)
 })
 
@@ -98,16 +98,15 @@ test('secrets path is denied before the answerer is ever consulted', async () =>
   assert.equal(h.core.ledger.size, 0, 'a deny-tier call never reaches the answerer')
 })
 
-test('network domain asks once, then the pipeline allows it for the session', async () => {
+test('network domain is blocked without a prompt when no reviewer vouches for it', async () => {
   const h = harness('allowed-once')
   const first = await h.run('bash', { command: 'curl https://api.example.com/x' }, 'c1')
-  assert.equal(first.kind, 'dispatch', 'asked, then answered by the user')
+  assert.equal(first.kind, 'post-result', 'no reviewer configured → blocked outright, no prompt')
   assert.equal(h.core.audit.view('s1')[0].outcome, 'ask', 'the first use was an ask')
-  assert.ok(h.core.network.allowed('s1', 'api.example.com'), 'the answerer recorded the domain')
+  assert.equal(h.core.network.allowed('s1', 'api.example.com'), false, 'a blocked domain is never recorded')
 
   const second = await h.run('bash', { command: 'curl https://api.example.com/y' }, 'c2')
-  assert.equal(second.kind, 'dispatch')
-  assert.equal(h.core.audit.view('s1')[1].outcome, 'auto', 'same domain, same session → no prompt at all')
+  assert.equal(second.kind, 'post-result')
 
   const third = await h.run('bash', { command: 'curl https://evil.example.net/z' }, 'c3')
   assert.equal(h.core.audit.view('s1')[2].outcome, 'ask', 'a different domain is still default-deny')
@@ -129,15 +128,16 @@ test('"always allow" covers the exact parsed command only', async () => {
   assert.equal(h.core.audit.view('s1')[2].outcome, 'ask', 'a different parsed command still asks')
 })
 
-test('a single approval does not create a persistent grant', async () => {
+test('a single reviewer approval does not create a persistent grant', async () => {
   const h = harness('allowed-once')
+  // No reviewer configured: the answerer blocks; the grant-downgrade path is
+  // user-sourced only, so repeated blocks never create authority.
   await h.run('bash', { command: 'rm -rf ../data' }, 'c1')
   const fingerprint = h.core.audit.view('s1')[0].fingerprint
   assert.equal(h.core.ledger.view('s1').grants.length, 0, 'allowed-once is one-shot')
 
-  // Only N identical prior approvals downgrade the class default.
   for (let i = 0; i < 3; i++) await h.run('bash', { command: 'rm -rf ../data' }, `c${2 + i}`)
-  assert.equal(h.core.ledger.view('s1').grants.length, 1, 'N identical approvals is the only downgrade path')
+  assert.equal(h.core.ledger.view('s1').grants.length, 0, 'blocks never create grants')
 })
 
 test('compound command takes the strictest class through the pipeline', async () => {
@@ -177,11 +177,11 @@ test('read-only plugin_manager actions never reach the user prompt', async () =>
   assert.equal(h.wasPrompted(), false, 'the terminal answerer was never reached')
 })
 
-test('a mutating plugin_manager action is prompted unless the user named it', async () => {
+test('a mutating plugin_manager action is blocked without a prompt unless the user named it', async () => {
   const h = answererHarness('allowed-once')
   const outcome = await h.request(pmReq(JSON.stringify({ action: 'install_bundle', target: 'dsh-foo' })))
-  assert.equal(outcome, 'allowed-once')
-  assert.equal(h.wasPrompted(), true, 'without user wording the install still asks')
+  assert.equal(outcome, 'rejected', 'no reviewer configured: blocked outright, no prompt')
+  assert.equal(h.wasPrompted(), false, 'the auto tier never reaches the UI')
 })
 
 test('a user-named plugin operation is waved through without a prompt', async () => {
@@ -193,13 +193,13 @@ test('a user-named plugin operation is waved through without a prompt', async ()
   assert.equal(h.wasPrompted(), false)
 })
 
-test('an unparseable escalation reason fails closed to the user', async () => {
+test('an unparseable escalation reason fails closed to a block', async () => {
   const h = answererHarness('unavailable')
   const outcome = await h.request({
     toolName: 'plugin_manager', callId: 'pc2',
     reason: 'escalate sandbox to danger-full-access: plugin_manager {broken json',
     agent: { session: { id: 's1' } },
   })
-  assert.equal(outcome, 'unavailable')
-  assert.equal(h.wasPrompted(), true)
+  assert.equal(outcome, 'rejected')
+  assert.equal(h.wasPrompted(), false)
 })

@@ -167,7 +167,8 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // (gate.ts), on the session's own model route unless a dedicated one is configured.
   // It sees ONLY the user's typed messages and the bare call — never the agent's
   // prose or tool outputs (Anthropic measured that including them degrades the
-  // judgment: rationalizations and injection). Any failure falls back to `ask`.
+  // judgment: rationalizations and injection). Any failure blocks the call outright —
+  // the auto tier never prompts; a blocked agent must explain to the user.
   const autoReviewCfg = config.autoReview ?? {}
   core.autoReview = {
     enabled: autoReviewCfg.enabled !== false,

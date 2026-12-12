@@ -89,6 +89,14 @@ export class VibeGuard {
   readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string }>()
   /** callId → the rule that call proposed, so the confirmed call can be written. */
   readonly rulesByCall = new Map<string, string>()
+  /**
+   * callId → the raw command text and class of every classified call. Host-side
+   * escalations (sandbox_permissions on bash/fs) reach the approval waterfall
+   * WITHOUT a vibe-guard ask, so the answerer needs this to review the actual
+   * command instead of the agent's one-line justification. Capped: oldest entry
+   * drops first.
+   */
+  readonly commandByCall = new Map<string, { command: string; cls: string; scope: string; fingerprint: string }>()
 
   constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
     this.rules = rules ?? new RuleStore()

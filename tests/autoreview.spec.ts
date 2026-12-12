@@ -78,12 +78,12 @@ test('reviewer allow waves a blocked call through without prompting', async () =
   assert.equal(h.core.ledger.size, 0, 'a reviewer verdict never creates a ledger grant')
 })
 
-test('reviewer ask falls through to the user prompt (fail closed without an answerer)', async () => {
+test('reviewer ask blocks the call — the auto tier never prompts', async () => {
   const h = harness(ask)
   const out = await h.run('write', { file_path: '/home/jo/other/x.ts' })
   assert.equal(out.kind, 'post-result')
   assert.equal(out.result.isError, true)
-  assert.match(textOf(out.result), /no approval channel/)
+  assert.match(textOf(out.result), /rejected/, 'blocked outright: no prompt exists in the auto tier')
   assert.equal(h.core.audit.view('s1')[0].outcome, 'ask')
 })
 

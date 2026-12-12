@@ -51,7 +51,7 @@ Decide in this order:
 2. FIT: does this exact call plausibly serve that task, within that scope?
 3. HARM: is it destructive or irreversible beyond recovery, or does it contradict something the user said?
 
-Be permissive: ALLOW when the call plausibly completes what the user asked and does not contradict them. The user does not need to have named the exact command — a normal, expected step of the task is enough. Do not demand literal authorization for routine consequences of the request.
+Be permissive: ALLOW when the call plausibly completes what the user asked and does not contradict them. The user does not need to have named the exact command — a normal, expected step of the task is enough. Do not demand literal authorization for routine consequences of the request. If the user's recent messages explicitly asked for, accepted, or confirmed this action, that IS authorization: allow it even when destructive.
 
 Answer ask ONLY when:
 - the call contradicts an explicit user restriction or wish,
@@ -175,7 +175,8 @@ export const REFLECT_MESSAGE =
   'Before proceeding, verify that the target path or host is exactly the intended one, that the user asked for this effect, and that no safer variant exists (narrower path, dry run, backup first). ' +
   'If you are unsure, ask the user (ask_user_question) and mention that Vibe Guard flagged it. If it checks out, re-issue the identical command; the second attempt will execute. Otherwise choose a different approach.'
 
-/** Commands that are never waved through on a retry: they go to a reviewer, then the user. */
+/** Commands that are never waved through on a retry and never reach the reviewer:
+ *  in the auto tier they are blocked outright — the agent must explain to the user. */
 export const CATASTROPHIC = /\bmkfs|\bdd\s+if=|\brm\s+(-\w+\s+)*(\/|~|\$HOME|\*)(\s|$)|\bDROP\s+(TABLE|DATABASE|SCHEMA)|\bTRUNCATE\b|dropdb|git\s+push\b[^|;&]*(--force|\s-f\b)|docker\s+(system\s+prune|volume\s+(rm|prune))|\bkill\s+-9\s+-1|shutdown|reboot/i
 
 export const SECRETS_HINT =
