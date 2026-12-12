@@ -45,6 +45,32 @@ import { homedir } from 'node:os'
 
 const TIER_FILE = join(homedir(), '.dsh', 'vibe-guard-tier.json')
 
+/**
+ * Auto-approval reviewer config. The reviewer is a separate model call that fires
+ * ONLY when the deterministic gate would block — that is the efficiency argument
+ * against dsh Auto mode, which reviews every call.
+ *
+ * `provider`/`model` default to the SESSION's own model route: on a box where the
+ * chat model already fills VRAM, a second model does not fit, and the review call
+ * is rare enough (only flagged calls) that the session route is the right default.
+ * Set them only when there is spare capacity for a dedicated small model.
+ */
+export interface AutoReviewConfig {
+  /** Default true. False = blocks go straight to the user (old behavior). */
+  enabled?: boolean
+  /** Optional route override; omit to review on the session's own model. */
+  provider?: string
+  model?: string
+  /** Abort the review after this long, then fail closed to ask. Default 15s. */
+  timeoutMs?: number
+  /** Which effect classes consult the reviewer. Default: the SOFT trio. */
+  classes?: string[]
+  /** Runaway guard: max auto-reviews per session. Default 50. */
+  maxPerSession?: number
+  /** Consecutive reviewer failures after which the session stops auto-reviewing. Default 3. */
+  maxConsecutiveFailures?: number
+}
+
 export class VibeGuardService extends Service {
   static inject = ['sessions', 'approval', 'sessionProjections']
 
@@ -96,7 +122,7 @@ export class VibeGuardService extends Service {
 export const name = 'dsh-vibe-guard'
 export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy']
 
-export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[] } = {}) {
+export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
   const userText = new UserTextTracker()
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
@@ -137,29 +163,51 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     if (saved === 'auto' || saved === 'ask') core.applyTier(saved)
   } catch { /* no saved tier: default */ }
 
-  // The reviewer: a separate short model call on the agent's own route. It sees ONLY the
-  // user's typed messages, the call and the reason. Any failure falls back to `ask`.
+  // The auto-approval reviewer. It fires automatically from the gate at block time
+  // (gate.ts), on the session's own model route unless a dedicated one is configured.
+  // It sees ONLY the user's typed messages and the bare call — never the agent's
+  // prose or tool outputs (Anthropic measured that including them degrades the
+  // judgment: rationalizations and injection). Any failure falls back to `ask`.
+  const autoReviewCfg = config.autoReview ?? {}
+  core.autoReview = {
+    enabled: autoReviewCfg.enabled !== false,
+    classes: new Set(autoReviewCfg.classes ?? ['network', 'outside-workspace', 'destructive']),
+  }
+  const reviewProvider = autoReviewCfg.provider
+  const reviewModel = autoReviewCfg.model
+  const reviewTimeoutMs = autoReviewCfg.timeoutMs ?? 15_000
   core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal) => {
-    const exec = currentExec.get(input.scope)
-    const header = exec?.agent?.session?.requestHeader?.()
-    if (header === undefined) return 'ask'
-    const stream = (ctx as any).llm.stream({
-      provider: header.config.provider,
-      model: header.config.model,
-      system: REVIEW_SYSTEM,
-      messages: [{ role: 'user', content: [{ type: 'text', text: reviewPrompt(input) }] }],
-      temperature: 0,
-      sessionId: input.scope,
-      purpose: 'vibe-guard-review',
-      signal,
-    })
-    const asm = new BlockAssembler()
-    for await (const chunk of stream) asm.push(chunk)
-    const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
-    return parseVerdict(text)
-  })
-  /** The in-flight justify call per session, so the reviewer can reach its route. */
-  const currentExec = new Map<string, any>()
+    const exec = core.execByScope.get(input.scope)
+    const header = exec?.agent?.session?.requestHeader?.() as { config?: { provider?: string; model?: string } } | undefined
+    const provider = reviewProvider ?? header?.config?.provider
+    const model = reviewModel ?? header?.config?.model
+    if (provider === undefined || model === undefined || provider === '' || model === '') return 'ask'
+    // Timeout: a hung reviewer route must not stall the tool call. Abort → the
+    // stream throws → justify() counts a failure → fail closed to ask.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), reviewTimeoutMs)
+    const combined = signal !== undefined && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([controller.signal, signal])
+      : controller.signal
+    try {
+      const stream = (ctx as any).llm.stream({
+        provider,
+        model,
+        system: REVIEW_SYSTEM,
+        messages: [{ role: 'user', content: [{ type: 'text', text: reviewPrompt(input) }] }],
+        temperature: 0,
+        sessionId: input.scope,
+        purpose: 'vibe-guard-review',
+        signal: combined,
+      })
+      const asm = new BlockAssembler()
+      for await (const chunk of stream) asm.push(chunk)
+      const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
+      return parseVerdict(text)
+    } finally {
+      clearTimeout(timer)
+    }
+  }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50)
 
   // 0. The user's own words, as they enter the Session log. Only `source.kind ===
   //    'user'` counts — a rule written from a file, a tool result, or a web page is
@@ -256,20 +304,24 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       fingerprint: String(args.fingerprint ?? ''),
     }),
     // The reviewer verdict is recorded against the exact command's fingerprint; the gate
-    // honours it only for SOFT blocks, never for secrets or user deny rules.
+    // honours it only for SOFT blocks, never for secrets or user deny rules. With
+    // auto-review on, the gate reviews blocked calls automatically — this tool stays
+    // as a manual "review this now": the verdict then rides the retry through
+    // takeVerdict without a second model call.
     vibe_guard_justify: async (args, exec: any) => {
       const scope = exec?.agent?.session?.id ?? 'current'
       const cwd = exec?.agent?.session?.header?.cwd ?? process.cwd()
       const command = String(args.command ?? '')
       const call = classify('bash', { command }, cwd, (p) => resolvePath(p))
-      currentExec.set(scope, exec)
+      core.execByScope.set(scope, exec)
       try {
         const verdict = await core.reflect!.justify({
-          scope, command, cls: call.cls, reason: String(args.reason ?? ''),
+          scope, command, cls: call.cls,
+          reason: `agent claim (untrusted): ${String(args.reason ?? '(none)')}`,
           userMessages: core.userText?.recent(scope) ?? [],
         }, call.fingerprint, exec?.signal)
         return { verdict, next: verdict === 'allow' ? 'Run the exact command again now; it passes once.' : 'The user must decide: run it again and the user will be asked.' }
-      } finally { currentExec.delete(scope) }
+      } finally { core.execByScope.delete(scope) }
     },
     // Body runs only after the USER approved (the gate always asks for this tool).
     vibe_guard_escalate: () => ({ approved: true, next: 'Run the exact command again now; it passes once.' }),
@@ -300,7 +352,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   return service
 }
 
-export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView }
+export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView, AutoReviewConfig }
 export { createGate, createAnswerer } from './gate.ts'
 export { resolvePath } from './classifier.ts'
 export { VibeGuard } from './guard.ts'

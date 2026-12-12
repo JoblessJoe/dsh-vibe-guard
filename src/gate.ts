@@ -15,7 +15,7 @@
 import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
-import { ESCALATE_TOOL } from './reflect.ts'
+import { CATASTROPHIC, ESCALATE_TOOL } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { resolve as pathResolve } from 'node:path'
@@ -24,7 +24,7 @@ export interface GateExec {
   name: string
   callId?: string
   arguments: unknown
-  agent?: { session?: { id?: string; header?: { cwd?: string } } }
+  agent?: { session?: { id?: string; header?: { cwd?: string }; requestHeader?: () => unknown } }
   signal?: AbortSignal
 }
 
@@ -156,12 +156,49 @@ export function createGate(guard: VibeGuard) {
     if (resolution.mode === 'auto') return next()
 
     // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
+    // Peek, don't consume: an `ask` verdict must survive for the dedupe check below
+    // (a retry of the same command must not pay for a second review).
     if (guard.reflect !== null && SOFT.has(call.cls) && !isRule) {
-      const v = guard.reflect.takeVerdict(scope, call.fingerprint)
+      const v = guard.reflect.peekVerdict(scope, call.fingerprint)
       if (v === 'allow') {
+        guard.reflect.takeVerdict(scope, call.fingerprint)
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
         return next()
+      }
+    }
+
+    // Auto-approval: consult the reviewer model HERE, at block time — no agent tool
+    // round trip. Permissive by default: it traces the user's task, checks this call
+    // fits that scope, and allows unless it contradicts the user or is destructive
+    // beyond recovery. `allow` runs this call once (audit provenance `reviewer`,
+    // never a ledger grant); anything else — including every error or timeout —
+    // falls through to the user prompt below. Catastrophic calls skip the reviewer
+    // entirely: they always reach the user (the deterministic floor under the judge).
+    const commandText = isCommand ? String(args.command ?? '') : call.summary
+    if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
+      && guard.autoReview.classes.has(call.cls)
+      && guard.reflect.autoReviewAllowed(scope)
+      && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined
+      && !CATASTROPHIC.test(commandText)) {
+      guard.execByScope.set(scope, exec)
+      try {
+        const v = await guard.reflect.justify({
+          scope,
+          command: commandText,
+          cls: call.cls,
+          reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
+          userMessages: guard.userText?.recent(scope, 10) ?? [],
+        }, call.fingerprint, exec.signal)
+        if (v === 'allow') {
+          guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
+            reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
+          return next()
+        }
+        // An `ask` verdict is stored by justify() with a TTL: a retry of the same
+        // command reuses it via takeVerdict above instead of paying for a second review.
+      } finally {
+        guard.execByScope.delete(scope)
       }
     }
 

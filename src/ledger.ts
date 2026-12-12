@@ -10,7 +10,10 @@
  */
 
 export type Outcome = 'auto' | 'ask' | 'deny' | 'approved' | 'rejected'
-export type Provenance = 'user-instruction' | 'approval-click' | 'prior-approvals' | 'class-default' | 'deny-tier'
+// `reviewer` marks an audit entry waved through by the auto-approval model. It is
+// an AUDIT provenance only: the trust ledger below still appends exclusively from
+// user-sourced decisions, never from a reviewer verdict.
+export type Provenance = 'user-instruction' | 'approval-click' | 'prior-approvals' | 'class-default' | 'deny-tier' | 'reviewer'
 
 export interface LedgerEntry {
   id: string

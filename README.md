@@ -105,6 +105,49 @@ auto-allows what it cannot parse, and it **never prefix-matches**.
 
 ---
 
+## Auto-approval reviewer
+
+The deterministic classifier is the first gate and it is free. When it would **block**
+(`ask`), Vibe Guard can consult a separate approval-model call *automatically* — no
+agent round trip, and the model is only invoked on the small fraction of calls the
+classifier already flagged. This is the efficiency argument against a full Auto mode
+that reviews every call: here the model pays only for what was stopped.
+
+The reviewer is **permissive by default**. It traces the user's task from the user's own
+typed messages, checks whether the blocked call fits that scope, and allows unless the
+call contradicts the user or is destructive beyond recovery. It sees **only** the user's
+messages and the bare call — never the agent's prose or tool outputs (including the
+agent's reasoning measurably degrades the judgment: rationalizations and injection).
+`allow` runs that one call (audit provenance `reviewer`, never a ledger grant); anything
+else — including every error or timeout — falls through to the user prompt.
+
+Two floors sit **below** the reviewer and it can never override them:
+
+- **Catastrophic** calls (`rm -rf /`, `dd if=`, `DROP TABLE`, force-push, `shutdown`, …)
+  skip the reviewer entirely and always reach the user.
+- **Secrets** and user-written **deny rules** are never reviewable.
+
+A failure backstop keeps a broken reviewer route from trapping tasks: after N consecutive
+reviewer failures (default 3) the session stops auto-reviewing and every block goes
+straight to the user; a per-session cap (default 50) is the runaway guard.
+
+```yaml
+# dsh-vibe-guard config
+autoReview:
+  enabled: true            # false = blocks go straight to the user (old behavior)
+  # provider / model omitted = review on the SESSION's own model route. On a box where
+  # the chat model already fills VRAM a second model does not fit, and review calls are
+  # rare, so the session route is the right default. Set these only with spare capacity.
+  provider: <route>        # optional override
+  model: <model-id>
+  timeoutMs: 15000         # abort, then fail closed to ask
+  classes: [network, outside-workspace, destructive]   # which classes consult it
+  maxPerSession: 50        # runaway guard
+  maxConsecutiveFailures: 3
+```
+
+---
+
 ## Threat model
 
 ### Assets
