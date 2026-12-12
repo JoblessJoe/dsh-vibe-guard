@@ -175,6 +175,7 @@ test('read-only plugin_manager actions never reach the user prompt', async () =>
     assert.equal(outcome, 'allowed-once', `${action} is free with the guard on`)
   }
   assert.equal(h.wasPrompted(), false, 'the terminal answerer was never reached')
+  assert.equal(h.core.ledger.size, 0, 'a plugin-decided allow never touches the ledger — only user decisions append there')
 })
 
 test('a mutating plugin_manager action is blocked without a prompt unless the user named it', async () => {
