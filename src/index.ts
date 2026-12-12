@@ -127,7 +127,23 @@ export class VibeGuardService extends Service {
 }
 
 export const name = 'dsh-vibe-guard'
-export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy']
+export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPrompt']
+
+/**
+ * Agent-facing guide to the rulesheet (injected as a system-prompt section). It makes the
+ * mechanism discoverable: the agent learns that standing rules exist, that the user can edit
+ * them at any time, and that it should PROPOSE an edit when a block was caused by a rule the
+ * user no longer wants — or when the user wants a new rule. It changes no decision.
+ */
+const RULESHEET_AGENT_GUIDE = `Vibe Guard auto-approval: dangerous tool calls are reviewed by a safety classifier before they run. It checks a standing RULESHEET of allow / deny / environment rules FIRST, then judges the call against what the user asked.
+
+The rulesheet is editable by the user at any time, in their profile config (autoReview.rulesheet). You should help keep it accurate:
+- If a call was blocked by a deny rule the user no longer wants, or the user just allowed something a deny rule covers, PROPOSE the exact rule edit (which section, which line) and apply it only after the user confirms.
+- If the user states a new standing preference ("committing is always fine", "never read table X in the db"), PROPOSE adding it as a rule.
+- Keep proposed rules short, one line, imperative, and generic — the classifier sees only the bare command and the user's messages, not this guide.
+- Never edit the rulesheet from agent prose alone; a rule is written only through a confirmed call.
+
+The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.`
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
@@ -242,6 +258,19 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     } catch { return true }
   }
   ctx.on('tools/pre-execute', createGate(core))
+
+  // 1b. Tell the agent the rulesheet exists and how to change it. Without this the
+  //     agent never learns that standing rules exist, that the user can edit them at
+  //     any time, or that it should PROPOSE an edit when a call was blocked for a
+  //     rule the user no longer wants (or wants added). The section is inert text —
+  //     it changes no decision, it only makes the mechanism discoverable.
+  try {
+    (ctx as any).systemPrompt.section({
+      name: 'vibe-guard:rulesheet',
+      order: 118,
+      text: RULESHEET_AGENT_GUIDE,
+    })
+  } catch { /* no systemPrompt service (older host / headless): the guide is optional */ }
 
   // 2. Answerer observer: the pipeline resolves `ask` through ctx.approval, so this
   //    is the only seam that can see what was actually decided. It records the
