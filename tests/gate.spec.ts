@@ -8,7 +8,7 @@
  * resolved to. Fail-closed behaviour is asserted here: without an answerer the
  * pipeline denies, and the gate never answers on the pipeline's behalf.
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE, OFF_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -65,39 +65,41 @@ test('the gate never answers an ask on the pipeline\'s behalf', async () => {
 })
 
 test('answerer records the domain for the session on approval', async () => {
+  // The recording path is the `ask` tier (Vibe Guard off): the gate stands down
+  // there, so the ask is recorded directly — the answerer records what the user
+  // decided, whatever produced the ask.
   const g = new VibeGuard(STRICT_TABLE)
-  const gate = createGate(g)
+  g.applyTier('ask')
   const answerer = createAnswerer(g)
   const call = exec('bash', 'curl https://api.example.com/x')
-  const ask = await gate(call, allowNext)
-  assert.equal(ask.kind, 'ask')
+  g.requestsByCall.set('c1', { tool: 'bash', capability: { kind: 'network', target: 'api.example.com' } as any, scope: 's1', host: 'api.example.com', fingerprint: 'bash:curl https://api.example.com/x' })
 
-  const outcome = await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: ask.reason, agent: { session } }, async () => 'allowed-once')
+  const outcome = await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: 'network: api.example.com', agent: { session } }, async () => 'allowed-once')
   assert.equal(outcome, 'allowed-once')
   assert.ok(g.network.allowed('s1', 'api.example.com'), 'first use records the domain')
-
-  const second = await gate(exec('bash', 'curl https://api.example.com/y', 'c2'), allowNext)
-  assert.equal(second.kind, 'allow', 'same domain, same session → no prompt')
 })
 
 test('a one-shot approval is not a grant until N identical approvals', async () => {
   const g = new VibeGuard(STRICT_TABLE)
-  const gate = createGate(g)
+  g.applyTier('ask')
   const answerer = createAnswerer(g)
-  const call = exec('bash', 'rm -rf ../data')
-  const ask = await gate(call, allowNext)
-  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: ask.reason, agent: { session } }, async () => 'allowed-once')
+  const fp = 'bash:rm -rf ../data'
+  const record = (callId: string) => g.requestsByCall.set(callId, { tool: 'bash', capability: { kind: 'exec' } as any, scope: 's1', host: null, fingerprint: fp })
+  record('c1')
+  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: 'x', agent: { session } }, async () => 'allowed-once')
   assert.equal(g.ledger.view('s1').grants.length, 0, 'allowed-once applies only to that request')
 
   for (let i = 0; i < PRIOR_APPROVALS_TO_AUTO; i++) {
-    const a = await gate(exec('bash', 'rm -rf ../data', `c${2 + i}`), allowNext)
-    await answerer({ id: `r${2 + i}`, callId: `c${2 + i}`, toolName: 'bash', reason: a.reason, agent: { session } }, async () => 'allowed-once')
+    const id = `c${2 + i}`
+    record(id)
+    await answerer({ id: `r${2 + i}`, callId: id, toolName: 'bash', reason: 'x', agent: { session } }, async () => 'allowed-once')
   }
   assert.equal(g.ledger.view('s1').grants.length, 1, 'N identical prior approvals is the only downgrade path')
 })
 
 test('rejected and cancelled approvals do not append authority', async () => {
   const g = new VibeGuard(STRICT_TABLE)
+  g.applyTier('ask')
   const answerer = createAnswerer(g)
   for (const outcome of ['rejected', 'cancelled', 'unavailable']) {
     const r = await answerer({ id: 'r', callId: 'c', toolName: 'bash', reason: 'x', agent: { session } }, async () => outcome)

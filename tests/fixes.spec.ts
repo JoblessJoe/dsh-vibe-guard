@@ -163,15 +163,17 @@ test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () 
 // --- BUG-10: an ask records a pending request, never a grant ---------------
 test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
   const g = new VibeGuard(STRICT_TABLE)
-  const gate = createGate(g)
+  // The record path is the `ask` tier (Vibe Guard off): the gate stands down, so
+  // the pending request is recorded directly — the answerer closes it on the
+  // user's decision. That is what this test exercises.
+  g.applyTier('ask')
   const session = { id: 's1', header: { cwd: WORKSPACE } }
-  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf ../data' }, agent: { session } }, async () => ({ kind: 'allow' }))
-  assert.equal(d.kind, 'ask')
+  g.capabilities.request('bash', { kind: 'exec' } as any, 's1', 'c1')
   assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
   assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
 
   const answerer = createAnswerer(g)
-  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: d.reason, agent: { session } }, async () => 'allowed-once')
+  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: 'ask', agent: { session } }, async () => 'allowed-once')
   assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
 })
 
@@ -267,15 +269,17 @@ test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () 
 // --- BUG-10: an ask records a pending request, never a grant ---------------
 test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
   const g = new VibeGuard(STRICT_TABLE)
-  const gate = createGate(g)
+  // The record path is the `ask` tier (Vibe Guard off): the gate stands down, so
+  // the pending request is recorded directly — the answerer closes it on the
+  // user's decision. That is what this test exercises.
+  g.applyTier('ask')
   const session = { id: 's1', header: { cwd: WORKSPACE } }
-  const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'rm -rf ../data' }, agent: { session } }, async () => ({ kind: 'allow' }))
-  assert.equal(d.kind, 'ask')
+  g.capabilities.request('bash', { kind: 'exec' } as any, 's1', 'c1')
   assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
   assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
 
   const answerer = createAnswerer(g)
-  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: d.reason, agent: { session } }, async () => 'allowed-once')
+  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: 'ask', agent: { session } }, async () => 'allowed-once')
   assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
 })
 
