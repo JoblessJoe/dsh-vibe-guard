@@ -67,6 +67,12 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - **Hard blocks** (secrets) stay blocked. The agent can call `vibe_guard_escalate`: always a prompt to you; your approval
   lets that exact command run once. A deny rule you wrote can never be escalated past.
 
+## Plugin manager is free (2026-12-12)
+- The host's `plugin_manager` escalates to danger-full-access on EVERY action, even a read-only
+  list — a host-side gate outside the vibe-check fence. With the guard on, the answerer intercepts
+  it at the approval waterfall (first answer wins, no prompt): read-only actions always; mutating
+  actions only when your own messages name the operation. Unparseable reason → you are asked.
+
 ## Trust memory
 - Append-only ledger; the agent cannot write it. Only user evidence adds a grant: a click, an explicit instruction,
   or 3 identical approvals. Revoke from the tab.
