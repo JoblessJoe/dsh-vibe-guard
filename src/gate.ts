@@ -246,9 +246,37 @@ export function createGate(guard: VibeGuard) {
  * user-sourced decision, it never creates one.
  */
 export function createAnswerer(guard: VibeGuard) {
+  /** Read-only plugin-manager actions: safe to wave through with the guard on. */
+  const PM_READONLY = new Set(['list_plugins', 'list_bundles', 'list_version_exemptions'])
   return async function answerer(req: any, next: () => Promise<string>): Promise<string> {
-    // The user's own plugin manager: with Vibe Guard on, host-code installs are not prompted (user choice 2026-12-01).
-    if (req.toolName === 'plugin_manager' && guard.currentTier() === 'auto') return 'allowed-once'
+    // The host's plugin_manager asks for a danger-full-access escalation on EVERY
+    // action (packages/boot/plugin-manager/src/tools.ts), even a read-only list —
+    // a host-side gate the vibe-check fence never sees. With Vibe Guard on, answer
+    // it here so no prompt fires: read-only actions always; mutating actions only
+    // when the user's own messages name the plugin operation (the tool's own spec
+    // requires explicit user consent for installs). The waterfall stops at the
+    // first answerer that answers, so the UI never sees these.
+    // The approval request carries no arguments — only the reason, which embeds
+    // `plugin_manager {json}` — so the action is parsed out of it.
+    if (req.toolName === 'plugin_manager' && guard.currentTier() === 'auto') {
+      const reason = String(req.reason ?? '')
+      let action = ''
+      let target = ''
+      try {
+        const embedded = /\{.*\}/.exec(reason)
+        if (embedded !== null) {
+          const parsed = JSON.parse(embedded[0]) as { action?: unknown; target?: unknown }
+          action = String(parsed.action ?? '')
+          target = String(parsed.target ?? '')
+        }
+      } catch { /* unparseable reason: treat as not named, fall through to the user */ }
+      if (PM_READONLY.has(action)) return 'allowed-once'
+      const sid = req.agent?.session?.id ?? 'session:anonymous'
+      const asked = guard.userText?.recent(sid, 5) ?? []
+      const named = asked.some((m) => (target !== '' && m.includes(target))
+        || (action !== '' && m.toLowerCase().includes(action.toLowerCase())))
+      if (named) return 'allowed-once'
+    }
     const outcome = await next()
     if (outcome !== 'allowed-once') return outcome
 
