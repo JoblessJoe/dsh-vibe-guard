@@ -1,8 +1,6 @@
-<!-- TODO: banner at .github/assets/banner.svg (like dsh-vitals / deep-projects), then uncomment:
 <p align="center">
   <img src="https://raw.githubusercontent.com/JoblessJoe/dsh-vibe-guard/main/.github/assets/banner.svg" alt="dsh-vibe-guard: the middle permission tier for the DeepSeek Harness" width="100%">
 </p>
--->
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.2.0-4d6bfe" alt="version 0.2.0">
@@ -30,8 +28,6 @@ Then restart `dsh web`. A **Vibe Guard** tab appears in the right sidebar. Detai
 Rules make it fast and safe. The model makes it smart where rules run out. Neither works alone: rules-only nags you, model-only is slow, costly and persuadable.
 
 *Unofficial: built by a community member, not an official DeepSeek product.*
-
-<!-- TODO screenshots: sidebar tab, access dropdown, an auto-approved call in the decision log -->
 
 ## What it does
 
