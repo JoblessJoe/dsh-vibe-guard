@@ -107,6 +107,31 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // sees directories that exist; the config list covers setups with no
   // convention (a custom memory dir, a second machine).
   core.memoryRoots = discoverMemoryRoots(config.memoryRoots ?? [])
+  // Startup diagnostic (BUG-35): the guard lets memory writes through, but the
+  // HOST fence only permits the workspace + /tmp + additionalWritableRoots. When
+  // a memory root is not inside the deployment's grant list, say so once per
+  // startup with the exact fix, so the gap is visible in the log before an agent
+  // hits the block. Prefix-based: a granted parent covers everything under it.
+  try {
+    const granted: readonly string[] = (ctx as any).sandboxPolicy?.additionalWritableRoots ?? []
+    const uncovered = core.memoryRoots.filter(
+      (r) => !granted.some((g) => r === g || r.startsWith(resolvePath(g) + '/')),
+    )
+    if (uncovered.length > 0) {
+      // Roll every claude-memory project dir up to its shared parent: one grant
+      // line covers all of them instead of sixty.
+      const marker = '/.claude/projects/'
+      const suggested = new Set(uncovered.map((r) => {
+        const i = r.indexOf(marker)
+        return i >= 0 ? r.slice(0, i + marker.length - 1) : r
+      }))
+      const lines = [...suggested].sort().map((r) => `  additionalWritableRoots:\n    - ${r}`).join('\n')
+      const message = `vibe-guard: memory writes are allowed by the guard, but the host sandbox (workspace-write) only permits the workspace, /tmp and additionalWritableRoots. These memory roots are not covered — add the lines below to the sandbox-policy row of your profile's cordis.patch.yml, then restart:\n${lines}`
+      const logger = (ctx as any).logger
+      if (typeof logger?.warn === 'function') logger.warn(message)
+      else console.warn(message)
+    }
+  } catch { /* no sandbox-policy service (tui/headless): nothing to compare against */ }
   try {
     const saved = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier
     if (saved === 'auto' || saved === 'ask') core.applyTier(saved)
