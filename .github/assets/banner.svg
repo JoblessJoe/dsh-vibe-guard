@@ -13,39 +13,40 @@
     <path d="M8 12.2l2.9 2.9L16.4 9" fill="none" stroke="#e9d5ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
   <text x="160" y="150" fill="#f5f3ff" font-size="48" font-weight="700" letter-spacing="-1">Vibe Guard</text>
-  <text x="62" y="214" fill="#c9d1d9" font-size="24" font-weight="600">Let your agent work.</text>
-  <text x="62" y="246" fill="#8b949e" font-size="20">Safe commands run on their own.</text>
-  <text x="62" y="274" fill="#8b949e" font-size="20">Risky ones get checked. Secrets stay locked.</text>
-  <text x="62" y="338" fill="#a78bfa" font-size="15" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">for the DeepSeek Harness  ·  dsh plugin</text>
+  <text x="62" y="212" fill="#ffffff" font-size="28" font-weight="700">Let your agent work.</text>
+  <text x="62" y="250" fill="#d0d7de" font-size="23">Safe commands run on their own.</text>
+  <text x="62" y="284" fill="#d0d7de" font-size="23">Risky ones get checked.</text>
+  <text x="62" y="316" fill="#d0d7de" font-size="23">Secrets stay locked.</text>
+  <text x="62" y="374" fill="#a78bfa" font-size="17" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">for the DeepSeek Harness  ·  dsh plugin</text>
   <g transform="translate(570 28)">
     <rect width="612" height="364" rx="14" fill="#0d1117" stroke="#30363d"/>
-    <text x="20" y="40" fill="#e6edf3" font-size="15" font-weight="600">What happens to each command</text>
+    <text x="20" y="40" fill="#e6edf3" font-size="17" font-weight="600">What happens to each command</text>
     <line x1="0" y1="54" x2="612" y2="54" stroke="#30363d"/>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
     <rect x="20" y="74" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="93" r="6" fill="#3fb950"/>
-    <text x="60" y="98" fill="#e6edf3" font-size="14">ls -la</text>
-    <text x="580" y="98" fill="#3fb950" font-size="13" font-weight="700" text-anchor="end">Runs<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;instantly</tspan></text>
+    <text x="60" y="98" fill="#e6edf3" font-size="16">ls -la</text>
+    <text x="580" y="98" fill="#3fb950" font-size="15" font-weight="700" text-anchor="end">Runs<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;instantly</tspan></text>
     <rect x="20" y="120" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="139" r="6" fill="#3fb950"/>
-    <text x="60" y="144" fill="#e6edf3" font-size="14">npm test</text>
-    <text x="580" y="144" fill="#3fb950" font-size="13" font-weight="700" text-anchor="end">Runs<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;instantly</tspan></text>
+    <text x="60" y="144" fill="#e6edf3" font-size="16">npm test</text>
+    <text x="580" y="144" fill="#3fb950" font-size="15" font-weight="700" text-anchor="end">Runs<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;instantly</tspan></text>
     <rect x="20" y="166" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="185" r="6" fill="#58a6ff"/>
-    <text x="60" y="190" fill="#e6edf3" font-size="14">curl api.example.com</text>
-    <text x="580" y="190" fill="#58a6ff" font-size="13" font-weight="700" text-anchor="end">Checked<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;reviewer says yes</tspan></text>
+    <text x="60" y="190" fill="#e6edf3" font-size="16">curl api.example.com</text>
+    <text x="580" y="190" fill="#58a6ff" font-size="15" font-weight="700" text-anchor="end">Checked<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;reviewer says yes</tspan></text>
     <rect x="20" y="212" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="231" r="6" fill="#d29922"/>
-    <text x="60" y="236" fill="#e6edf3" font-size="14">rm -rf ../data</text>
-    <text x="580" y="236" fill="#d29922" font-size="13" font-weight="700" text-anchor="end">Checked<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;reviewer asks you</tspan></text>
+    <text x="60" y="236" fill="#e6edf3" font-size="16">rm -rf ../data</text>
+    <text x="580" y="236" fill="#d29922" font-size="15" font-weight="700" text-anchor="end">Checked<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;reviewer asks you</tspan></text>
     <rect x="20" y="258" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="277" r="6" fill="#f85149"/>
-    <text x="60" y="282" fill="#e6edf3" font-size="14">cat ~/.ssh/id_ed25519</text>
-    <text x="580" y="282" fill="#f85149" font-size="13" font-weight="700" text-anchor="end">Blocked<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;secrets are never read</tspan></text>
+    <text x="60" y="282" fill="#e6edf3" font-size="16">cat ~/.ssh/id_ed25519</text>
+    <text x="580" y="282" fill="#f85149" font-size="15" font-weight="700" text-anchor="end">Blocked<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;secrets are never read</tspan></text>
     <rect x="20" y="304" width="572" height="38" rx="10" fill="#161b22" stroke="#30363d"/>
     <circle cx="42" cy="323" r="6" fill="#d29922"/>
-    <text x="60" y="328" fill="#e6edf3" font-size="14">rm -rf /</text>
-    <text x="580" y="328" fill="#d29922" font-size="13" font-weight="700" text-anchor="end">Asks you<tspan fill="#8b949e" font-weight="400">&#160;&#160;·&#160;always, every time</tspan></text>
+    <text x="60" y="328" fill="#e6edf3" font-size="16">rm -rf /</text>
+    <text x="580" y="328" fill="#d29922" font-size="15" font-weight="700" text-anchor="end">Asks you<tspan fill="#c9d1d9" font-weight="400" dx="8">·&#160;&#160;always, every time</tspan></text>
     </g>
   </g>
 </svg>
