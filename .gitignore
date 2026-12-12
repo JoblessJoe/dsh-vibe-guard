@@ -4,3 +4,15 @@ node_modules
 bench/replay/out.json
 bench/results/
 .claude/
+
+# personal / development notes (kept local, not public)
+AGENTS.md
+BUGS.md
+DESIGN-*.md
+PLAN.md
+PUBLISH.md
+REVIEW-*.md
+TEST.md
+TODO.md
+knowledge/
+bench/
