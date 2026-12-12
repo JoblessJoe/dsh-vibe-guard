@@ -11,7 +11,8 @@ import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
 import type { Reflector } from './reflect.ts'
 import { CapabilityRegistry, type Capability } from './capabilities.ts'
-import { SECRET_PREFIXES } from './classifier.ts'
+import { SECRET_PREFIXES, type ClassifiedCall } from './classifier.ts'
+import { isMemoryPath } from './memory.ts'
 import { Audit, type Decision } from './audit.ts'
 import { RuleStore, type Rule } from './rules.ts'
 import type { UserTextTracker } from './user-text.ts'
@@ -62,6 +63,12 @@ export class VibeGuard {
   readonly rules: RuleStore
   /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
   readonly userText: UserTextTracker | null
+  /**
+   * The agent's memory roots (discovered at startup, extended by the plugin
+   * config). Calls whose every resolved path lives under one of them are never
+   * blocked — BUG-35: a blocked memory write silently loses knowledge.
+   */
+  memoryRoots: string[] = []
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
   reflect: Reflector | null = null
   /** True while the host sandbox is the Vibe Guard preset (workspace-write). Any other pick (full access, read-only) is the user's own, so the guard stands down. */
@@ -86,6 +93,27 @@ export class VibeGuard {
   /** A rule is revoked by id, and only through the user's own action. */
   revokeRule(id: string): boolean {
     return this.rules.revoke(id)
+  }
+
+  /**
+   * True when this call is a memory write: it touches the agent's own memory
+   * without carrying anything stricter through it. Memory writes are never
+   * blocked (BUG-35): not by the class table, not by a user deny rule, not by
+   * the secrets filename heuristic — a memory file named `token.md` is a note,
+   * not a credential store.
+   *
+   * The edges: destructive (deleting memory is a different act) and network
+   * (memory flowing OUT is exfiltration) keep their gating; `exec` runs unseen
+   * code; an opaque command's paths are not evidence. A `secrets` class passes
+   * only when every path is memory — then it is the filename heuristic firing
+   * on a note; a real secret path (`cat ~/.ssh/id_rsa | tee memory/x.md`)
+   * keeps the tier.
+   */
+  isMemoryWrite(call: ClassifiedCall): boolean {
+    if (this.memoryRoots.length === 0 || call.opaque || call.paths.length === 0) return false
+    if (!['read-only', 'workspace-write', 'outside-workspace', 'secrets'].includes(call.cls)) return false
+    if (call.cls === 'secrets') return call.paths.every((p) => isMemoryPath(p, this.memoryRoots))
+    return call.paths.some((p) => isMemoryPath(p, this.memoryRoots))
   }
 
   view(session: string): VibeGuardView {

@@ -20,7 +20,7 @@ export interface ToolDefinition {
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'vibe_guard_status',
-    description: 'Show Vibe Guard state for this session: mode table, secrets deny tier, network domain allowlist, active capability grants with expiry, and the trust ledger.',
+    description: 'Show Vibe Guard state for this session: mode table, secrets deny tier, network domain allowlist, active capability grants with expiry, memory roots (writes under them are never blocked), and the trust ledger.',
     parameters: {
       session: { type: 'string', description: 'Session id. Omit for the current session.' },
     },
@@ -35,6 +35,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           denyList: { type: 'array', items: { type: 'string' } },
           networkAllowlist: { type: 'array', items: { type: 'object' } },
           grants: { type: 'array', items: { type: 'object' } },
+          memoryRoots: { type: 'array', items: { type: 'string' } },
           ledgerSize: { type: 'integer' },
           decisions: { type: 'array', items: { type: 'object' } },
         },

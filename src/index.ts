@@ -35,6 +35,7 @@ import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
 import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, type ReviewInput } from './reflect.ts'
 import { classify, resolvePath } from './classifier.ts'
+import { discoverMemoryRoots } from './memory.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier.ts'
@@ -95,12 +96,17 @@ export class VibeGuardService extends Service {
 export const name = 'dsh-vibe-guard'
 export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy']
 
-export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string } = {}) {
+export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[] } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
   const userText = new UserTextTracker()
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
     (sessionId, text) => userText.isUserText(sessionId, text), userText)
   const core = service.core
+  // The agent's memory roots: config first, then the known conventions. Writes
+  // under any of them are never blocked by the guard (BUG-35). Discovery only
+  // sees directories that exist; the config list covers setups with no
+  // convention (a custom memory dir, a second machine).
+  core.memoryRoots = discoverMemoryRoots(config.memoryRoots ?? [])
   try {
     const saved = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier
     if (saved === 'auto' || saved === 'ask') core.applyTier(saved)
@@ -197,6 +203,15 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     vibe_guard_status: (args, exec?: any) => {
       const scope = statusScope(args, exec)
       const view = core.view(scope)
+      // Diagnostic for the one thing the guard cannot grant: the HOST sandbox
+      // only lets workspace-write through the workspace plus the deployment's
+      // `additionalWritableRoots`. The guard never blocks a memory write, but
+      // the fence does unless the memory roots are listed there — say so here
+      // instead of letting the agent hit the block and guess why.
+      let granted: readonly string[] | undefined
+      try { granted = (ctx as any).sandboxPolicy?.additionalWritableRoots } catch { /* no policy service (tui/headless) */ }
+      const sandboxCoversMemory = core.memoryRoots.length === 0 ? null
+        : core.memoryRoots.every((r) => (granted ?? []).some((g) => resolvePath(g) === r))
       return {
         mode: view.mode,
         classes: view.classes,
@@ -205,6 +220,8 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         grants: view.grants,
         capabilityGrants: view.capabilityGrants,
         pending: view.pending,
+        memoryRoots: core.memoryRoots,
+        sandboxCoversMemory,
         ledgerSize: view.ledger.length,
         decisions: view.decisions.slice(-20),
       }
@@ -244,9 +261,15 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     },
   }
 
-  for (const tool of TOOL_DEFINITIONS) {
-    ctx.tools.register({ ...tool, execute: executes[tool.name] })
-    core.capabilities.declare(tool.name, capabilitiesForTool(tool.name))
+  // `tools: false` keeps every hook (gates, tiers, ledger, rules, routes) but
+  // skips registering the five agent-facing tools: their schemas cost ~700
+  // tokens on every request and go uncalled when the user manages the guard
+  // from the Web UI instead of asking the agent.
+  if (config.tools !== false) {
+    for (const tool of TOOL_DEFINITIONS) {
+      ctx.tools.register({ ...tool, execute: executes[tool.name] })
+      core.capabilities.declare(tool.name, capabilitiesForTool(tool.name))
+    }
   }
 
   return service

@@ -49,6 +49,20 @@ Per-class tri-state override (`auto` / `ask` / `deny`) is user-configurable, **b
 class set to `auto` can never lift the secrets deny tier or a network domain that is
 not on the allowlist**, and `rule-write` can never be `auto` at all.
 
+**Exception — the agent's memory is never blocked.** Writing or reading the agent's own
+memory files (the persistent notes that survive sessions and compaction) passes before
+the class table, the deny rules and the secrets tier: a memory write stopped at a policy
+fence silently loses knowledge, and a memory file named `token.md` is a note, not a
+credential store. Memory roots are discovered from the known conventions
+(`~/.claude/projects/*/memory/`, `~/.agents/`, `$DSH_PROJECTS_ROOT`) plus the config
+`memoryRoots` list, so any setup works — nothing is hardcoded to one user's paths.
+Deleting memory, network exfiltration through a memory path, and unseen-code (`exec`)
+calls keep their gating. Note the guard only *removes* blocks here: the host
+`workspace-write` sandbox still only permits writes under the workspace, `/tmp` and the
+deployment's static `additionalWritableRoots`, so a memory dir outside the workspace
+needs listing there (the sandbox-policy config) — `vibe_guard_status` reports
+`memoryRoots` and `sandboxCoversMemory` so the gap is visible, not mysterious.
+
 A `deny` in the table is an **escalation**, not a wall: it resolves to `ask` so the user can
 still approve that one call. Only the secrets tier and a confirmed user deny rule block
 outright, and every blocked call carries an agent-facing hint — *"Blocked. Do not retry

@@ -3,6 +3,9 @@
 A policy layer that runs on every tool call, before it executes. No model is involved in the decision.
 
 ## Decision path (per call)
+0. **Memory writes never blocked.** When every resolved path lands in the agent's own memory (or the
+   class is `secrets` only via the filename heuristic and all paths are memory), the call passes before
+   everything else. Deleting memory, network exfiltration and unseen-code (`exec`) calls keep their gating.
 1. **Classify** the full command (never a prefix match): `read-only`, `workspace-write`, `exec`,
    `outside-workspace`, `network`, `destructive`, `secrets`, `rule-write`. Compound commands take the strictest class.
 2. **Secrets deny tier first.** `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, token/credential files → blocked outright.
@@ -63,3 +66,8 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - Terminal sessions, subagent creation, model calls and MCP tools that skip `tools/pre-execute` are outside the fence.
 - Not implemented: plan/goal alignment as user authority; persistent ledger/audit; OS-level network proxy.
 - Stock `dsh headless` currently crashes on startup ("format v4 message requires a producer-owned source kind"), so tests run through dsh-web.
+- **The guard does not move the sandbox fence.** It never *adds* a block on a memory write, but the
+  host `workspace-write` sandbox only lets writes through under the workspace, `/tmp` and the
+  deployment's `additionalWritableRoots` (static sandbox-policy config). A memory dir outside the
+  workspace needs the memory roots listed there — or `memoryRoots` config here reports the gap via
+  `vibe_guard_status` (`memoryRoots`, `sandboxCoversMemory`).
