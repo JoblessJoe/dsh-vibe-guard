@@ -19,11 +19,12 @@ import assert from 'node:assert/strict'
 import { ToolExecutionPipeline } from '/home/jo/infra/deepseek-harness/packages/core/tools/lib/pipeline.js'
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
+import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
 
-function harness(approvalOutcome = 'unavailable') {
-  const core = new VibeGuard(STRICT_TABLE)
+function harness(approvalOutcome = 'unavailable', userText: UserTextTracker | null = null) {
+  const core = new VibeGuard(STRICT_TABLE, null, userText ?? undefined)
   const listeners: Array<[string, (arg: any, next: () => Promise<any>) => Promise<any>]> = []
 
   const ctx = {
@@ -144,4 +145,61 @@ test('compound command takes the strictest class through the pipeline', async ()
   const out = await h.run('bash', { command: 'ls && rm -rf ../data' })
   assert.equal(h.core.audit.view('s1')[0].cls, 'destructive')
   assert.equal(out.kind, 'post-result', 'the read-only half does not make the whole chain safe')
+})
+
+// The host's plugin_manager escalates to danger-full-access on EVERY action
+// (packages/boot/plugin-manager/src/tools.ts). With Vibe Guard on, the answerer
+// intercepts it before the UI prompt: read-only always, mutating only when the
+// user's own messages name the operation.
+
+function answererHarness(approvalOutcome: string, userText: UserTextTracker | null = null) {
+  const core = new VibeGuard(STRICT_TABLE, null, userText ?? undefined)
+  let prompted = false
+  const terminal = async () => { prompted = true; return approvalOutcome }
+  const answerer = createAnswerer(core)
+  const request = async (req: any) => answerer(req, terminal)
+  return { core, request, wasPrompted: () => prompted }
+}
+
+const pmReq = (reason: string, sessionId = 's1') => ({
+  toolName: 'plugin_manager',
+  callId: 'pc1',
+  reason: `escalate sandbox to danger-full-access: plugin_manager ${reason}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox.`,
+  agent: { session: { id: sessionId } },
+})
+
+test('read-only plugin_manager actions never reach the user prompt', async () => {
+  const h = answererHarness('unavailable')
+  for (const action of ['list_plugins', 'list_bundles', 'list_version_exemptions']) {
+    const outcome = await h.request(pmReq(JSON.stringify({ action, limit: 100 })))
+    assert.equal(outcome, 'allowed-once', `${action} is free with the guard on`)
+  }
+  assert.equal(h.wasPrompted(), false, 'the terminal answerer was never reached')
+})
+
+test('a mutating plugin_manager action is prompted unless the user named it', async () => {
+  const h = answererHarness('allowed-once')
+  const outcome = await h.request(pmReq(JSON.stringify({ action: 'install_bundle', target: 'dsh-foo' })))
+  assert.equal(outcome, 'allowed-once')
+  assert.equal(h.wasPrompted(), true, 'without user wording the install still asks')
+})
+
+test('a user-named plugin operation is waved through without a prompt', async () => {
+  const ut = new UserTextTracker()
+  ut.record('s1', { source: { kind: 'user' }, content: 'please install dsh-foo for me' })
+  const h = answererHarness('unavailable', ut)
+  const outcome = await h.request(pmReq(JSON.stringify({ action: 'install_bundle', target: 'dsh-foo' })))
+  assert.equal(outcome, 'allowed-once', 'the user asked for it in their own words')
+  assert.equal(h.wasPrompted(), false)
+})
+
+test('an unparseable escalation reason fails closed to the user', async () => {
+  const h = answererHarness('unavailable')
+  const outcome = await h.request({
+    toolName: 'plugin_manager', callId: 'pc2',
+    reason: 'escalate sandbox to danger-full-access: plugin_manager {broken json',
+    agent: { session: { id: 's1' } },
+  })
+  assert.equal(outcome, 'unavailable')
+  assert.equal(h.wasPrompted(), true)
 })
