@@ -98,7 +98,7 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection).
 - **One call only:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
 - **Two floors it cannot cross:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…) skip it and are blocked outright; secrets and your deny rules are never reviewable.
-- **The rulesheet:** standing `allow` / `deny` / `environment` rules you configure. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. A built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35).
+- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Generic defaults ship built in (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls), and a built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` calls — those are how you *grant* authority, so they must be your click, not the model's.
 
@@ -112,6 +112,7 @@ autoReview:
   maxPerSession: 50
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging
+    # Generic defaults ship built in; add your own here (they merge on top).
     allow:
       - "deploying with ./deploy.sh is always authorized"
     deny:
