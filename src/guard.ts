@@ -71,6 +71,17 @@ export class VibeGuard {
   memoryRoots: string[] = []
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
   reflect: Reflector | null = null
+  /**
+   * Auto-approval config. Null = off. When set and enabled, the gate consults the
+   * reviewer automatically at ask time for the configured classes — the model is
+   * only invoked on calls the deterministic gate already flagged.
+   */
+  autoReview: { enabled: boolean; classes: Set<string> } | null = null
+  /**
+   * scope → the in-flight execution, so the reviewer can reach the session's model
+   * route (and the auto-fire path can hand it over without a tool round trip).
+   */
+  readonly execByScope = new Map<string, any>()
   /** True while the host sandbox is the Vibe Guard preset (workspace-write). Any other pick (full access, read-only) is the user's own, so the guard stands down. */
   hostIsPreset: (sessionId: string) => boolean = () => true
   readonly policy: Policy
