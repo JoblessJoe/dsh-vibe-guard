@@ -10,7 +10,15 @@
   <a href="https://github.com/topics/dsh-plugin"><img src="https://img.shields.io/badge/topic-dsh--plugin-0b6bcb" alt="dsh-plugin topic"></a>
 </p>
 
-# dsh-vibe-guard 🛡️
+<h1 align="center">dsh-vibe-guard</h1>
+
+<p align="center">
+  <a href="#how-a-call-flows">How it works</a> &nbsp;|&nbsp;
+  <a href="#auto-approval-reviewer">Auto-approval</a> &nbsp;|&nbsp;
+  <a href="#install">Install</a> &nbsp;|&nbsp;
+  <a href="#threat-model">Threat model</a> &nbsp;|&nbsp;
+  <a href="WHAT-IT-DOES.md">Full behavior</a>
+</p>
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin that adds **the middle permission tier** between `workspace-write` (asks too often) and `danger-full-access` (asks never). A **deterministic classifier plus a model reviewer**: safe calls pass instantly, secrets are hard-blocked, and a model only looks at the few calls the rules paused.
 
@@ -20,12 +28,19 @@ dsh plugin --profile web add "github:JoblessJoe/dsh-vibe-guard#main"
 
 Then restart `dsh web`. A **Vibe Guard** tab appears in the right sidebar. Details under [Install](#install).
 
-**Fast and safe, by design: two layers, each doing what it is best at.**
+## Fast and safe, by design
 
-- **Layer 1: a deterministic classifier.** Parses the full command, no model, no tokens, no latency. It decides the vast majority of calls instantly and the same way every time, so the safety floor (secrets, catastrophic, deny rules) is a rule you can audit, not a mood.
-- **Layer 2: a model reviewer, only on what Layer 1 paused.** It handles the gray area (does this call fit what you asked for?) that rules cannot judge. It sees only your messages and the bare call, so it is hard to talk into anything.
+Two layers, each doing what it is best at.
 
-Rules make it fast and safe. The model makes it smart where rules run out. Neither works alone: rules-only nags you, model-only is slow, costly and persuadable.
+| | Layer 1: deterministic classifier | Layer 2: model reviewer |
+|---|---|---|
+| **Runs on** | every call | only calls Layer 1 paused |
+| **Cost** | zero tokens, no latency | one short model call |
+| **Decides** | the clear cases, the same way every time | the gray area: does this fit what you asked for? |
+| **Holds** | the safety floor: secrets, catastrophic, deny rules | nothing. It can never override the floor |
+| **Weakness** | cannot judge intent | slow and persuadable, so it sees only your messages and the bare call |
+
+> **Rules make it fast and safe. The model makes it smart where rules run out.** Rules-only nags you; model-only is slow, costly and talkable-into-anything.
 
 *Unofficial: built by a community member, not an official DeepSeek product.*
 
@@ -38,7 +53,16 @@ Rules make it fast and safe. The model makes it smart where rules run out. Neith
 - **Never blocks the agent's memory.** Memory writes pass before everything else, so notes are never lost to a policy fence.
 - **Shows why.** Every decision is logged with reason and provenance in the sidebar tab.
 
-## Decision path
+## How a call flows
+
+```text
+tool call -> classify (full command, no prefix match)
+   memory write? ............. pass
+   secrets / your deny rule? . DENY (nothing lifts it)
+   in trust ledger? .......... pass
+   class default auto? ....... pass
+   else ...................... reviewer -> allow once | ask you
+```
 
 1. **Memory** writes pass (deleting memory and exfiltration keep their gating).
 2. **Secrets** deny tier. Nothing overrides it.
@@ -60,7 +84,7 @@ Rules make it fast and safe. The model makes it smart where rules run out. Neith
 | `secrets` | **deny** | see above |
 | `rule-write` | ask, never auto | the `vibe_guard_rule` tool |
 
-**Pause once:** the first soft call is stopped with a plain "this is an automatic flag from the plugin, not the user" message. The identical retry runs. This catches small-model blunders without nagging.
+> **Pause once.** The first soft call is stopped with a plain "this is an automatic flag from the plugin, not the user" message. The identical retry runs. This catches small-model blunders without nagging.
 
 ## Auto-approval reviewer
 
@@ -107,7 +131,9 @@ dsh plugin --profile web add "github:JoblessJoe/dsh-vibe-guard#main"
 
 Restart `dsh web` (a new `insert:` entry needs a restart). Update with `dsh plugin --profile web update dsh-vibe-guard`, then restart. Needs `pnpm` in PATH. Verified on dsh 0.2.2-rc.1; compatible with `>=0.2.0-rc.1`. Not on npm yet.
 
-### One-time: let the host fence see your memory dirs
+<details>
+<summary><b>One-time setup: let the host fence see your memory dirs</b></summary>
+
 
 The guard never blocks a memory write, but the host sandbox is a separate layer. Under `workspace-write` it only allows the workspace, `/tmp` and `additionalWritableRoots`. A memory dir outside the workspace needs one grant, or writes die with `[sandbox: file access denied under workspace-write mode]` (that error comes from the host, not this plugin).
 
@@ -124,6 +150,8 @@ Memory roots are discovered from `~/.claude/projects/*/memory/`, `~/.agents/` an
 ```
 
 Restart dsh. `vibe_guard_status` shows `memoryRoots` and `sandboxCoversMemory` to check.
+
+</details>
 
 ## Threat model
 
