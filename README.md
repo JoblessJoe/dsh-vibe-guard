@@ -90,19 +90,20 @@ tool call -> classify (full command, no prefix match)
 
 > **Pause once.** The first soft call is stopped with a plain "this is an automatic flag from the plugin, not the user" message. The identical retry runs. This catches small-model blunders without nagging.
 
-## Auto-approval reviewer
+## Auto-approval reviewer (zero prompts)
 
-When the gate would ask, a separate model call decides, with no agent round trip. The model runs only on calls the free deterministic gate already flagged, so it costs far less than a mode that reviews every call.
+With the guard on, **you are never asked to approve a tool call.** Every approval is decided here — like Claude Code auto mode: the model decides, or the call is blocked and the agent must explain to you and reason about what to do instead.
 
 - **Permissive:** it traces your task from your own typed messages and allows unless the call contradicts you or is destructive beyond recovery.
 - **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection).
-- **One call only:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. Error, timeout or odd output goes to you.
-- **Two floors it cannot cross:** catastrophic calls skip it, and secrets and your deny rules are never reviewable.
-- **Backstop:** 3 failures in a row stop auto-review for the session; a cap of 50 per session is the runaway guard.
+- **One call only:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
+- **Two floors it cannot cross:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…) skip it and are blocked outright; secrets and your deny rules are never reviewable.
+- **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
+- **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` calls — those are how you *grant* authority, so they must be your click, not the model's.
 
 ```yaml
 autoReview:
-  enabled: true            # false = blocks go straight to you
+  enabled: true            # false = every block is rejected, no review
   provider: <route>        # optional; default = the session's own model route
   model: <model-id>        # optional; no second model needed in VRAM
   timeoutMs: 15000

@@ -40,23 +40,26 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - Not covered: uploads/POST, `curl | sh`, ssh, git push, installs. Secrets and deny rules still win.
 - Only your own typed words count; text from files or web pages cannot trigger it. The next message resets it.
 
-## Auto-approval reviewer (new 2026-12-12)
-- When the gate would **ask**, a separate approval-model call fires **automatically** — no agent
-  round trip, and the model is only invoked on calls the deterministic gate already flagged.
-  This is why it is cheap next to a full Auto mode that reviews every call.
+## Auto-approval reviewer — ZERO prompts (new 2026-12-12)
+- With the guard on, **no approval prompt ever reaches you.** Every approval request is decided in
+  the answerer: the reviewer model decides, or the call is blocked and thrown back to the agent,
+  which must tell you and reason about what to do instead (Claude Code auto mode, minus the slowness:
+  the model runs only on calls the deterministic gate already flagged).
 - **Permissive by default:** it traces your task from your typed messages, checks the call fits that
   scope, and allows unless it contradicts you or is destructive beyond recovery. It sees ONLY your
   messages and the bare call — never the agent's prose or tool outputs.
 - `allow` = that one call runs (audit provenance `reviewer`, never a ledger grant). Anything else —
-  error, timeout, odd output — falls through to you.
+  error, timeout, odd output — **blocks the call outright**; there is no prompt to fall back to.
 - **Two floors the reviewer can never override:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`,
-  force-push, `shutdown`…) skip it and always ask you; secrets and your deny rules are never reviewable.
-- **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing, every block goes
-  straight to you. Per-session cap (default 50) is the runaway guard. Retries of the same blocked
-  command reuse the stored verdict (no second model call).
-- Config `autoReview`: `enabled` (default true), `provider`/`model` (default = the session's own
-  route — no second model in VRAM), `timeoutMs` (15s), `classes`, `maxPerSession`,
-  `maxConsecutiveFailures`.
+  force-push, `shutdown`…) skip it and are blocked; secrets and your deny rules are never reviewable.
+- **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing (blocks, no
+  prompts). Per-session cap (default 50) is the runaway guard. Retries of the same blocked command
+  reuse the stored verdict (no second model call).
+- **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` — those are how you
+  grant authority, so they stay your click.
+- Config `autoReview`: `enabled` (default true; false = every block is rejected), `provider`/`model`
+  (default = the session's own route — no second model in VRAM), `timeoutMs` (15s), `classes`,
+  `maxPerSession`, `maxConsecutiveFailures`.
 - `vibe_guard_justify` stays as a manual "review this now" (its verdict rides the retry); with
   auto-review on it is mostly redundant.
 
