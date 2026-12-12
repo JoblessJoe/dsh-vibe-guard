@@ -199,7 +199,7 @@ node scripts/validate-registration.mjs # run BEFORE any restart
 node --import tsx --test tests/acceptance.spec.ts tests/rules.spec.ts
 ```
 
-More: [WHAT-IT-DOES.md](WHAT-IT-DOES.md) (behavior as built), [DESIGN-auto-approval.md](DESIGN-auto-approval.md), [PLAN.md](PLAN.md) (design + research), [BUGS.md](BUGS.md).
+More: [WHAT-IT-DOES.md](WHAT-IT-DOES.md) (behavior as built).
 
 ## License
 
