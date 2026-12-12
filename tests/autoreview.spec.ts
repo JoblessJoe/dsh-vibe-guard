@@ -87,12 +87,12 @@ test('reviewer ask blocks the call — the auto tier never prompts', async () =>
   assert.equal(h.core.audit.view('s1')[0].outcome, 'ask')
 })
 
-test('catastrophic calls never reach the reviewer: they always ask the user', async () => {
+test('catastrophic calls never reach the reviewer: they are blocked outright', async () => {
   let calls = 0
   const h = harness(async () => { calls++; return 'allow' })
   const out = await h.run('bash', { command: 'rm -rf /' })
   assert.equal(calls, 0, 'the catastrophic floor sits BELOW the judge')
-  assert.equal(out.kind, 'post-result', 'no answerer → fail closed to the user')
+  assert.equal(out.kind, 'post-result', 'blocked outright — the catastrophic floor needs no review')
   assert.equal(h.core.audit.view('s1')[0].outcome, 'ask')
 })
 

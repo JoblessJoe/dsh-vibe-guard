@@ -273,19 +273,32 @@ export function createAnswerer(guard: VibeGuard) {
 
   return async function answerer(req: any, next: () => Promise<string>): Promise<string> {
     const scope = req.agent?.session?.id ?? 'session:anonymous'
+    const request = guard.requestsByCall.get(req.callId)
 
-    // ---- Decide first: at the `ask` tier (Vibe Guard off) delegate to the UI
-    // prompt; at the auto tier there are ZERO prompts, so the request is decided
-    // here (reviewer or block) and the terminal is never reached. ----
-    const outcome = guard.currentTier() === 'auto' ? await decideAutoTier(req, scope, next) : await next()
-
-    // ---- Record: this is the only path that can append to the trust ledger —
-    // the plugin observes a user-sourced decision, it never creates one. It runs
-    // for ANY tier, because a confirmed rule / network grant / one-shot
-    // escalation is authority the user gave, whatever produced the ask. ----
+    // Rule confirmations and explicit escalations are USER-confirmation flows: they
+    // reach the UI at ANY tier — they are how the user grants authority. Everything
+    // else at the `ask` tier also goes to the UI (guard off); at the auto tier it is
+    // decided here with ZERO prompts.
+    const userFlow = guard.currentTier() !== 'auto'
+      || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined))
+    const outcome = userFlow ? await next() : await decideAutoTier(req, scope)
     if (outcome !== 'allowed-once') return outcome
 
-    const request = guard.requestsByCall.get(req.callId)
+    if (!userFlow) {
+      // Plugin-decided allow (reviewer / benign class / plugin_manager): settle and
+      // clean up — but NEVER touch the ledger. Only user-sourced decisions append
+      // there; a reviewer allow is audit-only (provenance `reviewer` was recorded
+      // in decideAutoTier) and must never become a grant or a network/domain rule.
+      if (req.callId !== undefined) {
+        guard.capabilities.settle(scope, req.callId)
+        guard.requestsByCall.delete(req.callId)
+        guard.commandByCall.delete(req.callId)
+      }
+      return outcome
+    }
+
+    // ---- Record: this is the only path that can append to the trust ledger —
+    // the plugin observes a user-sourced decision, it never creates one. ----
     const entry = {
       id: req.id ?? req.callId ?? crypto.randomUUID(),
       at: Date.now(),
@@ -344,19 +357,11 @@ export function createAnswerer(guard: VibeGuard) {
    * for is rejected outright — the tool call throws back to the agent, which must
    * tell the user and reason about what to do instead.
    */
-  async function decideAutoTier(req: any, scope: string, next: () => Promise<string>): Promise<string> {
+  async function decideAutoTier(req: any, scope: string): Promise<string> {
     const request = guard.requestsByCall.get(req.callId)
     const cmdInfo = req.callId !== undefined ? guard.commandByCall.get(req.callId) : undefined
     const reason = String(req.reason ?? '')
     const command = cmdInfo?.command ?? reason
-
-    // Rule confirmations and explicit escalations are USER-confirmation flows:
-    // a rule is written only by a confirmed call, an escalation exists only after
-    // the user said yes. These reach the UI even at the auto tier — the zero-prompt
-    // rule is about dangerous CALLS, not about the user granting authority.
-    if (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined)) {
-      return await next()
-    }
 
     // The host's plugin_manager escalates on EVERY action (packages/boot/
     // plugin-manager/src/tools.ts), even a read-only list. Read-only actions are
