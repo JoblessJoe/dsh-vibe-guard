@@ -170,3 +170,46 @@ test('the reviewer sees the user messages and never the agent prose', async () =
   assert.deepEqual(seen[0].userMessages, ['fetch the report for me'])
   assert.equal((seen[0] as any).reasoning, undefined, 'no agent-reasoning field leaks into the review')
 })
+test('the rulesheet reaches the reviewer prompt: allow, deny and environment rules', async () => {
+  const seen: string[] = []
+  const h = harness(async () => 'ask')
+  // The rulesheet is merged in index.ts; here the Reflector is stubbed, so drive
+  // reviewPrompt directly with a rulesheet to prove the prompt carries it.
+  const { reviewPrompt, BUILTIN_RULES } = await import('../src/reflect.ts')
+  const text = reviewPrompt({
+    scope: 's1', command: 'touch /tmp/x', cls: 'outside-workspace', reason: 'flagged',
+    userMessages: ['do the thing'],
+    rulesheet: {
+      allow: ['writing memory files is always allowed'],
+      deny: ['never touch production'],
+      environment: ['the trusted repo is ~/dsh/projects/vibe-guard'],
+    },
+  })
+  assert.match(text, /RULESHEET/, 'the prompt announces the rulesheet')
+  assert.match(text, /writing memory files is always allowed/, 'the allow rule is in the prompt')
+  assert.match(text, /never touch production/, 'the deny rule is in the prompt')
+  assert.match(text, /trusted repo is ~\/dsh\/projects\/vibe-guard/, 'the environment fact is in the prompt')
+  assert.ok(BUILTIN_RULES.allow.some((r) => /memory/i.test(r)), 'the built-in memory rule exists')
+  assert.equal(seen.length, 0)
+})
+
+test('a rulesheet allow rule lets the reviewer wave a normally-blocked call through', async () => {
+  // The reviewer is the model; with an allow rule for a standing-authorized
+  // action it returns allow for a call the per-call judgment would block. The
+  // harness reviewer reads the prompt the Reflector built (rulesheet included).
+  const h = harness(async (input) => {
+    const { reviewPrompt } = await import('../src/reflect.ts')
+    const text = reviewPrompt(input)
+    return /deploying with \.\/deploy\.sh is a standing authorization/.test(text) ? 'allow' : 'ask'
+  })
+  // Give the Reflector a rulesheet with a standing allow for deploys.
+  const { BUILTIN_RULES } = await import('../src/reflect.ts')
+  h.core.reflect.rulesheet = {
+    allow: [...BUILTIN_RULES.allow, 'deploying with ./deploy.sh is a standing authorization'],
+    deny: [], environment: [],
+  }
+  // An outside-workspace write reaches the reviewer (class `outside-workspace`
+  // is in the default review set); the rulesheet allow rule waves it through.
+  const out = await h.run('write', { file_path: '/home/jo/other/deploy-target.txt' })
+  assert.equal(out.kind, 'dispatch', 'the allow rule in the rulesheet waved the call through')
+})
