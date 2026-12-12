@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-4d6bfe" alt="version 0.2.0">
+  <a href="https://www.npmjs.com/package/dsh-vibe-guard"><img src="https://img.shields.io/npm/v/dsh-vibe-guard?color=4d6bfe&label=npm" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/dsh-vibe-guard"><img src="https://img.shields.io/npm/dm/dsh-vibe-guard?color=4d6bfe" alt="npm downloads"></a>
   <img src="https://img.shields.io/badge/dependencies-0-4d6bfe" alt="zero runtime dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/JoblessJoe/dsh-vibe-guard?color=4d6bfe" alt="MIT license"></a>
   <a href="https://joblessjoe.com/dsh-vibe-guard"><img src="https://img.shields.io/badge/website-joblessjoe.com-4d6bfe" alt="project page on joblessjoe.com"></a>
@@ -20,38 +21,41 @@
   <a href="WHAT-IT-DOES.md">Full behavior</a>
 </p>
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin that adds **the middle permission tier** between `workspace-write` (asks too often) and `danger-full-access` (asks never). A **deterministic classifier plus a model reviewer**: safe calls pass instantly, secrets are hard-blocked, and a model only looks at the few calls the rules paused.
+Your [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) agent either **asks you for everything** (`workspace-write`) or **asks you for nothing** (`danger-full-access`). Vibe Guard is the tier in between:
+
+- **Safe commands just run.** Reading files, editing your project, running tests.
+- **Risky commands get checked.** A small model call decides if it fits what you asked for. If unsure, it asks you.
+- **Secrets stay locked.** SSH keys, cloud credentials and browser profiles are never read, whatever anyone says.
 
 ```bash
-dsh plugin --profile web add "github:JoblessJoe/dsh-vibe-guard#main"
+npx @deepseek-ai/dsh plugin --profile web add dsh-vibe-guard
 ```
 
-Then restart `dsh web`. A **Vibe Guard** tab appears in the right sidebar. Details under [Install](#install).
-
-## Fast and safe, by design
-
-Two layers, each doing what it is best at.
-
-| | Layer 1: deterministic classifier | Layer 2: model reviewer |
-|---|---|---|
-| **Runs on** | every call | only calls Layer 1 paused |
-| **Cost** | zero tokens, no latency | one short model call |
-| **Decides** | the clear cases, the same way every time | the gray area: does this fit what you asked for? |
-| **Holds** | the safety floor: secrets, catastrophic, deny rules | nothing. It can never override the floor |
-| **Weakness** | cannot judge intent | slow and persuadable, so it sees only your messages and the bare call |
-
-> **Rules make it fast and safe. The model makes it smart where rules run out.** Rules-only nags you; model-only is slow, costly and talkable-into-anything.
+Restart `dsh web`. A **Vibe Guard** tab appears in the right sidebar. More under [Install](#install).
 
 *Unofficial: built by a community member, not an official DeepSeek product.*
 
+## Why it is fast and safe
+
+Two layers, each doing what it is best at.
+
+| | 1. Rules | 2. Model reviewer |
+|---|---|---|
+| **Looks at** | every command | only what the rules paused |
+| **Cost** | free, instant | one short model call |
+| **Good at** | clear cases, same answer every time | gray areas: "does this fit what the user asked?" |
+| **Safety floor** | holds it: secrets, catastrophic, your deny rules | can never override it |
+
+> Rules make it fast and safe. The model makes it smart where rules run out. Rules alone nag you; a model alone is slow, costly and can be talked into things.
+
 ## What it does
 
-- **Classifies every tool call** before it runs, on the full command and never by prefix. Compound commands (`a && rm -rf x`) take the strictest part. Anything it cannot parse (variables, substitution, wildcards) is treated as unknown.
-- **Auto-allows the safe stuff:** reads, workspace writes, `npm test`, and (after one pause) network, outside-workspace and destructive-in-workspace calls.
-- **Hard-denies secrets:** `~/.ssh`, `~/.aws`, `~/.gnupg`, browser profiles, credential files. No allow rule, grant or tier setting lifts this.
-- **Reviews what it paused, automatically.** A blocked call goes to an approval model, not back through the agent. See [Auto-approval](#auto-approval-reviewer).
-- **Never blocks the agent's memory.** Memory writes pass before everything else, so notes are never lost to a policy fence.
-- **Shows why.** Every decision is logged with reason and provenance in the sidebar tab.
+- **Reads the whole command**, never just the start. `a && rm -rf x` is judged by its worst part. Anything it cannot parse is treated as unknown.
+- **Lets safe work through:** reads, project edits, `npm test`.
+- **Pauses once** on network, outside-project and destructive calls. The identical retry runs.
+- **Blocks secrets outright.** No rule, grant or setting lifts it.
+- **Never blocks the agent's memory notes**, so nothing is lost to a policy fence.
+- **Shows why.** Every decision is logged in the sidebar tab.
 
 ## How a call flows
 
@@ -126,10 +130,10 @@ autoReview:
 ## Install
 
 ```bash
-dsh plugin --profile web add "github:JoblessJoe/dsh-vibe-guard#main"
+npx @deepseek-ai/dsh plugin --profile web add dsh-vibe-guard
 ```
 
-Restart `dsh web` (a new `insert:` entry needs a restart). Update with `dsh plugin --profile web update dsh-vibe-guard`, then restart. Needs `pnpm` in PATH. Verified on dsh 0.2.2-rc.1; compatible with `>=0.2.0-rc.1`. Not on npm yet.
+Restart `dsh web` (a new `insert:` entry needs a restart). Update with `npx @deepseek-ai/dsh plugin --profile web update dsh-vibe-guard`, then restart. Needs `pnpm` in PATH. Verified on dsh 0.2.2-rc.1; compatible with `>=0.2.0-rc.1`. Or straight from GitHub: `dsh plugin --profile web add "github:JoblessJoe/dsh-vibe-guard#main"`.
 
 <details>
 <summary><b>One-time setup: let the host fence see your memory dirs</b></summary>
