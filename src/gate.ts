@@ -89,6 +89,21 @@ export function createGate(guard: VibeGuard) {
     const host = call.hosts[0] ?? null
     const capability = capabilityFor(call.cls, call.paths[0] ?? host)
 
+    // Memory writes are never blocked (BUG-35). Every resolved path lives in the
+    // agent's own memory, so this passes BEFORE the class table, the deny rules
+    // and the secrets tier: the guard is the wrong layer to lose knowledge at.
+    // Destructive and network calls touching memory keep their gating — the
+    // guarantee is about writing and reading memory, not deleting or fetching.
+    if (guard.isMemoryWrite(call)) {
+      guard.audit.record({
+        id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
+        command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
+        reason: "auto: memory write — the agent's own memory files are never blocked.",
+        provenance: 'class-default',
+      })
+      return next()
+    }
+
     // A user-approved escalation lifts the secrets deny for THIS exact call, once.
     // A user-written deny / never-read rule is never lifted.
     if (guard.reflect !== null && call.cls === 'secrets'
