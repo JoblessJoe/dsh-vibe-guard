@@ -1,6 +1,8 @@
-# Vibe Guard — what it actually does (as built, 2026-12-02)
+# Vibe Guard — what it actually does (as built, 2026-12-12)
 
-A policy layer that runs on every tool call, before it executes. No model is involved in the decision.
+A policy layer that runs on every tool call, before it executes. The deterministic
+decision itself involves no model; only blocked calls may be routed to an optional
+approval-model review (below).
 
 ## Decision path (per call)
 0. **Memory writes never blocked.** When every resolved path lands in the agent's own memory (or the
@@ -21,8 +23,8 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - Auto: read-only, workspace writes, `exec`, `ssh`, and (after one pause) network / outside-workspace / destructive.
 - **Pause once:** the first soft-class call is denied with an agent-speak SAFETY CHECK ("automatic flag from the Vibe Guard
   plugin, not from the user", suggests `ask_user_question`). The identical retry runs.
-- **Catastrophic** (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…) never passes on retry:
-  reviewer verdict, then you.
+- **Catastrophic** (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…)
+  never reach the auto-approval reviewer and never pass on retry: you are asked, every time.
 - **Secrets:** hard deny (`~/.ssh`, `~/.aws`, browser profiles…). `.env` may be used or piped, not displayed.
   Lifted only by `vibe_guard_escalate` after you approve.
 - **Sandbox escalation:** a call with `sandbox_permissions=danger-full-access` is denied with "re-run without it" (the host
@@ -38,13 +40,32 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - Not covered: uploads/POST, `curl | sh`, ssh, git push, installs. Secrets and deny rules still win.
 - Only your own typed words count; text from files or web pages cannot trigger it. The next message resets it.
 
-## Reflect + escalate (new)
+## Auto-approval reviewer (new 2026-12-12)
+- When the gate would **ask**, a separate approval-model call fires **automatically** — no agent
+  round trip, and the model is only invoked on calls the deterministic gate already flagged.
+  This is why it is cheap next to a full Auto mode that reviews every call.
+- **Permissive by default:** it traces your task from your typed messages, checks the call fits that
+  scope, and allows unless it contradicts you or is destructive beyond recovery. It sees ONLY your
+  messages and the bare call — never the agent's prose or tool outputs.
+- `allow` = that one call runs (audit provenance `reviewer`, never a ledger grant). Anything else —
+  error, timeout, odd output — falls through to you.
+- **Two floors the reviewer can never override:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`,
+  force-push, `shutdown`…) skip it and always ask you; secrets and your deny rules are never reviewable.
+- **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing, every block goes
+  straight to you. Per-session cap (default 50) is the runaway guard. Retries of the same blocked
+  command reuse the stored verdict (no second model call).
+- Config `autoReview`: `enabled` (default true), `provider`/`model` (default = the session's own
+  route — no second model in VRAM), `timeoutMs` (15s), `classes`, `maxPerSession`,
+  `maxConsecutiveFailures`.
+- `vibe_guard_justify` stays as a manual "review this now" (its verdict rides the retry); with
+  auto-review on it is mostly redundant.
+
+## Reflect + escalate (legacy path, still works)
 - **Soft blocks** (network, outside-workspace, destructive-outside) bounce once: "is this needed, is there a safer way?".
-  The agent can drop it, or call `vibe_guard_justify`. A separate short model call (agent's own model) sees ONLY your
+  The agent can drop it, or call `vibe_guard_justify`. A separate short model call sees ONLY your
   typed messages, the command and the reason, and answers allow | ask. `allow` = one retry passes; otherwise you are asked.
 - **Hard blocks** (secrets) stay blocked. The agent can call `vibe_guard_escalate`: always a prompt to you; your approval
   lets that exact command run once. A deny rule you wrote can never be escalated past.
-- Reviewer failure or odd output = ask you. Justify matches bash commands only (path tools skip the bounce).
 
 ## Trust memory
 - Append-only ledger; the agent cannot write it. Only user evidence adds a grant: a click, an explicit instruction,
