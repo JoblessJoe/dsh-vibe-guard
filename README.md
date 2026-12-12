@@ -63,6 +63,36 @@ deployment's static `additionalWritableRoots`, so a memory dir outside the works
 needs listing there (the sandbox-policy config) — `vibe_guard_status` reports
 `memoryRoots` and `sandboxCoversMemory` so the gap is visible, not mysterious.
 
+### Post-install: grant the host fence your memory dirs (one-time)
+
+The guard never blocks a memory write, but the host sandbox fence is a separate layer:
+under `workspace-write` it only permits the workspace, `/tmp`, and the deployment's
+`additionalWritableRoots`. A memory dir outside the workspace needs one grant line, or
+memory writes die at the fence with `[sandbox: file access denied under workspace-write mode]`
+(that error comes from the host, not from this plugin).
+
+Vibe Guard discovers the memory roots it protects from the known conventions —
+`~/.claude/projects/*/memory/` (claude-memory), `~/.agents/` (the MEMORY.md index),
+`$DSH_PROJECTS_ROOT` (deep-projects) — plus the config `memoryRoots` list. When a
+discovered root is not inside the fence's grant list, the plugin logs a one-time
+startup warning with the exact lines to add. The generic fix for the `~/.dsh/profiles/<profile>/cordis.patch.yml`:
+
+```yaml
+# Config patches REPLACE a row's config, so mode/workspaceRoot repeat the base values.
+- id: sandbox-policy
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.cwd()
+    additionalWritableRoots:
+      - /ABS/PATH/TO/.claude/projects   # every project's memory/ dir under it
+      - /ABS/PATH/TO/.agents            # the MEMORY.md index dir
+```
+
+Then restart dsh. Custom setups: add your memory dir under `dsh-vibe-guard`'s
+`config.memoryRoots` (so the guard protects it) and to `additionalWritableRoots`
+(so the fence permits it). `vibe_guard_status` shows `memoryRoots` +
+`sandboxCoversMemory` whenever you want to check.
+
 A `deny` in the table is an **escalation**, not a wall: it resolves to `ask` so the user can
 still approve that one call. Only the secrets tier and a confirmed user deny rule block
 outright, and every blocked call carries an agent-facing hint — *"Blocked. Do not retry
