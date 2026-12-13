@@ -340,8 +340,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       // instead of letting the agent hit the block and guess why.
       let granted: readonly string[] | undefined
       try { granted = (ctx as any).sandboxPolicy?.additionalWritableRoots } catch { /* no policy service (tui/headless) */ }
+      // Same prefix rule as the startup diagnostic: a granted parent covers
+      // everything under it (the warning suggests the rolled-up parent).
       const sandboxCoversMemory = core.memoryRoots.length === 0 ? null
-        : core.memoryRoots.every((r) => (granted ?? []).some((g) => resolvePath(g) === r))
+        : core.memoryRoots.every((r) => (granted ?? []).some((g) => {
+          const gp = resolvePath(g)
+          return r === gp || r.startsWith(gp + '/')
+        }))
       return {
         mode: view.mode,
         classes: view.classes,

@@ -11,6 +11,9 @@
 
 import type { Outcome, Provenance } from './ledger.ts'
 
+/** Hard cap so a long-lived `dsh web` process cannot grow the decision log without bound. */
+export const MAX_AUDIT_DECISIONS = 2000
+
 export interface Decision {
   id: string
   at: number
@@ -36,6 +39,12 @@ export class Audit {
 
   record(decision: Decision & { latencyMs?: number }): Decision {
     this.decisions.push(decision)
+    // BUG-16 regressed here once: the ledger got a cap, the audit did not. A
+    // long-lived `dsh web` process records a decision for EVERY gated call, so
+    // the in-process log must trim like the ledger does. Oldest entries drop.
+    if (this.decisions.length > MAX_AUDIT_DECISIONS) {
+      this.decisions.splice(0, this.decisions.length - MAX_AUDIT_DECISIONS)
+    }
     // Persist through the host session log when a session is available.
     try { this.sink?.(decision) } catch { /* the sink must never break the decision */ }
     return decision

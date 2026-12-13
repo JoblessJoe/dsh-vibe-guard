@@ -82,11 +82,12 @@ export interface PolicyInput {
   webResearch?: boolean
 }
 
-/** A read-only fetch: curl/wget, no upload or non-GET verb, output piped only into read-only filters. */
+/** A read-only fetch: curl/wget, no upload, non-GET verb, or file-writing output flag, output piped only into read-only filters. */
 export function isFetchOnly(command: string): boolean {
   const [first = '', ...rest] = command.split('|')
   if (!/^\s*(curl|wget)\b/.test(first)) return false
-  if (/(\s-d\b|--data|\s-F\b|--form|\s-T\b|--upload|--post|\s-X\s*(POST|PUT|PATCH|DELETE)|;|&&|`|\$\(|>)/i.test(first)) return false
+  // `-o`/`-O`/`--output` write the body to a file — that is a write, not a fetch into the context.
+  if (/(\s-d\b|--data|\s-F\b|--form|\s-T\b|--upload|--post|\s-X\s*(POST|PUT|PATCH|DELETE)|(\s|^)-o(\s|$)|--output(\s|=|$)|(\s|^)-O(\s|$)|;|&&|`|\$\(|>)/i.test(first)) return false
   return rest.every((seg) => /^\s*(head|tail|grep|jq|wc|sort|uniq|cut)\b[^;&`$>]*$/.test(seg))
 }
 
@@ -152,7 +153,14 @@ export class Policy {
         const reason = `auto: you asked for web research in your latest message, so a read-only fetch of ${input.host} is allowed for this turn.`
         return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
       }
-      if (!this.strict && !this.network.allowed(input.scope, input.host) && (!/^\s*(curl|wget)\b/.test(input.command) || isFetchOnly(input.command)) && !/\bgit\s+push\b/.test(input.command)) {
+      // Only a plain read-only FETCH (curl/wget GET, no file output) rides the
+      // "read-only fetch" auto-pass in the steer posture. Everything else network
+      // — ssh, scp, nc, git clone, uploads, push — must be on the allowlist: the
+      // old `!curl-wget → auto` branch waved ssh to any host through as a
+      // "read-only fetch".
+      if (!this.strict && !this.network.allowed(input.scope, input.host)
+        && /^\s*(curl|wget)\b/.test(input.command) && isFetchOnly(input.command)
+        && !/\bgit\s+push\b/.test(input.command)) {
         const reason = `auto: read-only fetch of ${input.host}.`
         return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
       }

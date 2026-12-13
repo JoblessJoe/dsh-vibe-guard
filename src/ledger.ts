@@ -58,7 +58,10 @@ export class TrustLedger {
       this.push(entry)
       return
     }
-    if (source === 'prior-approvals' && (this.approvals.get(entry.fingerprint) ?? 0) < PRIOR_APPROVALS_TO_AUTO) {
+    if (source === 'prior-approvals' && (this.approvals.get(`*\u0000${entry.fingerprint}`) ?? 0) < PRIOR_APPROVALS_TO_AUTO) {
+      // Approvals are counted per scope (see countApproval); a prior-approvals
+      // entry carries no scope, so it reads the unscoped counter. The live
+      // answerer path never uses this provenance — it grants with 'approval-click'.
       return
     }
     this.push(entry)
@@ -88,10 +91,15 @@ export class TrustLedger {
     return g
   }
 
-  /** Count identical prior approvals; the only path to a class-default downgrade. */
-  countApproval(fingerprint: string): number {
-    const n = (this.approvals.get(fingerprint) ?? 0) + 1
-    this.approvals.set(fingerprint, n)
+  /**
+   * Count identical prior approvals; the only path to a class-default downgrade.
+   * Keyed per SCOPE as well as fingerprint: two approvals in one session and one
+   * in another must not sum to a grant in the second session.
+   */
+  countApproval(fingerprint: string, scope = '*'): number {
+    const key = `${scope}\u0000${fingerprint}`
+    const n = (this.approvals.get(key) ?? 0) + 1
+    this.approvals.set(key, n)
     return n
   }
 
@@ -102,6 +110,12 @@ export class TrustLedger {
         this.grants.delete(key)
         removed = true
       }
+    }
+    // Clear the approval count too: otherwise the NEXT approval of the same
+    // command re-grants instantly (countApproval is still >= the threshold),
+    // and a revoke that is undone by the next click is no revoke.
+    for (const key of [...this.approvals.keys()]) {
+      if (key.endsWith(`\u0000${fingerprint}`)) this.approvals.delete(key)
     }
     return removed
   }

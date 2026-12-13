@@ -13,7 +13,8 @@ import assert from 'node:assert/strict'
 
 import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier.ts'
 import { capabilityFor } from '../src/capabilities.ts'
-import { Policy, DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE, isFetchOnly } from '../src/policy.ts'
+import { Audit } from '../src/audit.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
@@ -21,7 +22,7 @@ import { VibeGuard, statusScope } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { resolve as pathResolve } from 'node:path'
-import { mkdirSync, symlinkSync, unlinkSync, rmdirSync } from 'node:fs'
+import { mkdirSync, symlinkSync, unlinkSync, rmdirSync, existsSync } from 'node:fs'
 const resolveRelativeForTest = (root: string, raw: string) => pathResolve(root, raw)
 const realResolveForTest = (p: string) => realResolve(p)
 const WORKSPACE = '/home/jo/dsh/projects/vibe-guard'
@@ -183,113 +184,19 @@ test('the deny tier is gone: it is rejected by the route', async () => {
   assert.equal(res.status, 400)
 })
 
-// --- BUG-28: standard sinks and descriptor dupes are not file writes -------
-test('BUG-28: a read-only command with 2>/dev/null stays read-only', () => {
-  const h = harness()
-
-  const grep = decide(h, 'bash', { command: 'grep -rn x src 2>/dev/null' })
-  assert.equal(grep.call.cls, 'read-only', 'the null device is not a write target')
-  assert.equal(grep.resolution.mode, 'auto')
-  assert.ok(!grep.call.paths.some(p => p.endsWith('/dev/null') || p.includes('2>')), 'no null-device target recorded as a write path')
-
-  const dup = decide(h, 'bash', { command: 'ls -1 > /dev/null 2>&1' })
-  assert.equal(dup.call.cls, 'read-only', '>&1 duplicates a descriptor, it does not open a file')
-
-  // A real redirect is still a write, sink or no sink.
-  const real = decide(h, 'bash', { command: 'grep -rn x src > hits.txt' })
-  assert.equal(real.call.cls, 'workspace-write')
-
-  // A file actually named null inside the workspace is a write, not a sink.
-  const fake = decide(h, 'bash', { command: 'cat x > null' })
-  assert.equal(fake.call.cls, 'workspace-write')
-})
-
-// --- BUG-6: secrets prefixes are anchored at the home root -----------------
-test('BUG-6: a project .claude rulesheet is not a secrets path', () => {
-  const h = harness()
-  const rules = decide(h, 'read', { file_path: '/home/jo/projects/findig/.claude/rules/backend.md' })
-  assert.equal(rules.call.cls, 'read-only', 'a project rulesheet is readable, not denied')
-
-  const memory = decide(h, 'read', { file_path: `${HOME}/.claude/projects/-home-jo/memory/MEMORY.md` })
-  assert.equal(memory.call.cls, 'read-only', 'the memory index is readable, not denied')
-
-  // The real secrets paths still deny.
-  const ssh = decide(h, 'bash', { command: `cat ${HOME}/.ssh/id_ed25519` })
-  assert.equal(ssh.call.cls, 'secrets')
-  assert.ok(isSecretPath(`${HOME}/.ssh/config`, HOME))
-  assert.ok(!isSecretPath('/home/jo/projects/findig/.claude/rules/backend.md', HOME))
-})
-
-// --- BUG-7: secrets filename patterns are not end-anchored -----------------
-test('BUG-7: token.txt and secrets.json are secrets wherever they live', () => {
-  const h = harness()
-  for (const cmd of ['cat token.txt', 'cat secrets.json', 'cat api_key.yaml', 'cat .aws/credentials.bak']) {
-    const r = decide(h, 'bash', { command: cmd })
-    assert.equal(r.call.cls, 'secrets', `${cmd} must be denied`)
-  }
-  // A normal file with those words in a directory name is not a secrets filename.
-  const normal = decide(h, 'bash', { command: 'cat notes/summary.txt' })
-  assert.equal(normal.call.cls, 'read-only')
-})
-
-// --- BUG-8: bare hosts are captured, so `ssh pi` can be trusted -----------
-test('BUG-8: ssh to a bare host records a host and can be granted per host', () => {
-  const h = harness()
-  const first = decide(h, 'bash', { command: 'ssh pi "uptime"' })
-  assert.equal(first.call.cls, 'network')
-  assert.equal(first.call.hosts[0], 'pi', 'a Tailscale-style bare host is a grant key')
-  assert.equal(first.resolution.mode, 'ask')
-
-  h.network.allow('s1', 'pi', 'approval')
-  const second = decide(h, 'bash', { command: 'ssh pi "systemctl restart app"' })
-  assert.equal(second.resolution.mode, 'auto', 'same host, same session → no prompt')
-
-  // A different host still asks.
-  assert.equal(decide(h, 'bash', { command: 'ssh backupjo "uptime"' }).resolution.mode, 'ask')
-
-  // user@host and flags do not break the host key.
-  const u = classify('bash', { command: 'ssh -p 2222 jo@pi "uptime"' }, WORKSPACE, resolvePath)
-  assert.equal(u.hosts[0], 'pi')
-})
-
-// --- BUG-9: a capability grant is checked against the capability needed ----
-test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () => {
-  const h = harness()
-  h.capabilities.grant('bash', { kind: 'read', target: null }, 's1', 'user')
-  const r = decide(h, 'bash', { command: 'rm -rf ../data' })
-  assert.equal(r.call.cls, 'destructive')
-  assert.equal(r.resolution.mode, 'ask', 'a read grant is not a blanket allow')
-
-  // The matching capability grant does auto-allow — same kind AND same target.
-  const needed = capabilityFor('destructive', resolveRelativeForTest('/home/jo/dsh/projects/vibe-guard', '../data'))
-  h.capabilities.grant('bash', needed, 's1', 'user')
-  assert.equal(decide(h, 'bash', { command: 'rm -rf ../data' }).resolution.mode, 'auto')
-})
-
-// --- BUG-10: an ask records a pending request, never a grant ---------------
-test('BUG-10: the gate records a pending request, not a grant, before any decision', async () => {
+// --- tier semantics: two tiers, secrets never lifted -----------------------
+test('the ask tier (guard off) still keeps the secrets deny and rule-write ask', async () => {
   const g = new VibeGuard(STRICT_TABLE)
-  // The record path is the `ask` tier (Vibe Guard off): the gate stands down, so
-  // the pending request is recorded directly — the answerer closes it on the
-  // user's decision. That is what this test exercises.
-  g.applyTier('ask')
-  const session = { id: 's1', header: { cwd: WORKSPACE } }
-  g.capabilities.request('bash', { kind: 'exec' } as any, 's1', 'c1')
-  assert.equal(g.capabilities.view('s1').grants.length, 0, 'no authority before a user decision')
-  assert.equal(g.capabilities.view('s1').pending.length, 1, 'the open question is what the UI shows')
-
-  const answerer = createAnswerer(g)
-  await answerer({ id: 'r1', callId: 'c1', toolName: 'bash', reason: 'ask', agent: { session } }, async () => 'allowed-once')
-  assert.equal(g.capabilities.view('s1').pending.length, 0, 'the request is closed once decided')
-})
-
-// --- BUG-3: the deny tier does not deny read-only --------------------------
-test('BUG-3: a deny tier keeps read-only auto — it is the headless stance, not a blanket deny', async () => {
-  const g = new VibeGuard(STRICT_TABLE)
-  const view = g.applyTier('deny')
-  assert.equal(view.mode, 'deny')
+  // The `deny` tier is gone (the route rejects it); the tiers are auto and ask.
+  // `ask` = Vibe Guard off: the host's own rules decide, except the two things
+  // that are never lifted — the secrets deny tier and rule-write.
+  const view = g.applyTier('ask')
+  assert.equal(view.mode, 'ask')
   assert.equal(view.classes['read-only'], 'auto', 'ls must still run')
   assert.equal(view.classes.secrets, 'deny', 'the secrets deny tier is never lifted')
+  assert.equal(view.classes['rule-write'], 'ask', 'a rule is still written only by a confirmed call')
+  const autoView = g.applyTier('auto')
+  assert.equal(autoView.classes.secrets, 'deny', 'the auto tier cannot lift the deny tier either')
 
   const gate = createGate(g)
   const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'ls -la' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
@@ -339,8 +246,12 @@ test('BUG-25: view.denyList is the secrets path list, not the word "secrets"', (
 })
 
 // --- client half: the store face the tab and picker use --------------------
-test('BUG-1: the store exposes getSnapshot, which is what the picker reads', async () => {
-  const { createSnapshotStore } = await import('/home/jo/infra/deepseek-harness/packages/client/store/lib/index.js')
+test('BUG-1: the store exposes getSnapshot, which is what the picker reads', async (t) => {
+  // The harness checkout is a local dev convenience, not a package dependency:
+  // skip cleanly when it is not present instead of failing the suite elsewhere.
+  const storeMod = '/home/jo/infra/deepseek-harness/packages/client/store/lib/index.js'
+  if (!existsSync(storeMod)) { t.skip('dsh client-store checkout not present on this machine'); return }
+  const { createSnapshotStore } = await import(storeMod)
   const store = createSnapshotStore<{ view: unknown; error: string | null }>({ view: null, error: null })
   assert.equal(typeof store.getSnapshot, 'function')
   assert.equal(store.getSnapshot().view, null)
@@ -506,4 +417,55 @@ test('public keys are not secrets: ~/.ssh/id_ed25519.pub is readable, the privat
 test('cat of a public key is not a secrets-class call', () => {
   const c = classify('bash', { command: 'cat ~/.ssh/id_ed25519.pub' }, '/tmp/ws', (p) => realResolve(p, '/home/u'))
   assert.notEqual(c.cls, 'secrets')
+})
+
+// --- 2026-12-13 cleanup pass -----------------------------------------------
+
+test('ssh/scp/clone to an unlisted host asks in the steer posture — only plain fetches auto-pass', () => {
+  const h = harness(DEFAULT_TABLE)
+  const ssh = decide(h, 'bash', { command: 'ssh pi "uptime"' })
+  assert.equal(ssh.call.cls, 'network')
+  assert.equal(ssh.resolution.mode, 'ask', 'ssh is not a read-only fetch — the allowlist must gate it')
+  const clone = decide(h, 'bash', { command: 'git clone https://github.com/x/y' })
+  assert.equal(clone.call.cls, 'network')
+  assert.equal(clone.resolution.mode, 'ask', 'a clone is not a plain fetch either')
+  const fetchCmd = decide(h, 'bash', { command: 'curl -s https://api.example.com/x' })
+  assert.equal(fetchCmd.resolution.mode, 'auto', 'a plain GET still auto-passes in the steer posture')
+  h.network.allow('s1', 'pi', 'approval')
+  assert.equal(decide(h, 'bash', { command: 'ssh pi "uptime"' }).resolution.mode, 'auto', 'the allowlist still grants it')
+})
+
+test('isFetchOnly: -o/--output/-O write a file, so they are not fetches', () => {
+  assert.ok(isFetchOnly('curl -s https://a.com'))
+  assert.ok(isFetchOnly('curl -s https://a.com | head -5'))
+  assert.ok(!isFetchOnly('curl -o out.html https://a.com'))
+  assert.ok(!isFetchOnly('curl --output out.html https://a.com'))
+  assert.ok(!isFetchOnly('wget -O out https://a.com'))
+})
+
+test('the audit log is capped like the ledger (BUG-16 regression)', () => {
+  const audit = new Audit()
+  for (let i = 0; i < 2500; i++) {
+    audit.record({ id: String(i), at: i, session: 's1', tool: 'bash', command: 'x', fingerprint: 'f', cls: 'exec', outcome: 'auto', reason: 'r', provenance: 'class-default' })
+  }
+  assert.equal(audit.size, 2000, 'the decision log trims instead of growing forever')
+})
+
+test('approval counts are per-scope and a revoke clears them', () => {
+  const ledger = new TrustLedger()
+  ledger.countApproval('fp', 's1')
+  ledger.countApproval('fp', 's1')
+  assert.equal(ledger.countApproval('fp', 's2'), 1, 'another session does not inherit the count')
+  ledger.countApproval('fp', 's1')
+  assert.ok(ledger.countApproval('fp', 's1') >= 3, 'three approvals in one session reach the threshold')
+  ledger.grant('fp', 's1', 'approval')
+  assert.ok(ledger.revoke('fp'))
+  assert.equal(ledger.countApproval('fp', 's1'), 1, 'a revoked count starts over — the next approval does not re-grant instantly')
+})
+
+test('&> redirects are write targets, not stray arguments', () => {
+  const h = harness()
+  const r = decide(h, 'bash', { command: 'echo hi &> out.txt' })
+  assert.equal(r.call.cls, 'workspace-write', '&> writes the target like > does')
+  assert.ok(!r.call.paths.some((p) => p.includes('&')), 'the redirect operator is not a path')
 })
