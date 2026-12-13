@@ -85,6 +85,7 @@ export function createGate(guard: VibeGuard) {
     const args = (exec.arguments ?? {}) as Record<string, unknown>
     const session = exec.agent?.session
     const root = session?.header?.cwd ?? process.cwd()
+    const t0 = performance.now()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
     const scope = session?.id ?? 'session:anonymous'
     const host = call.hosts[0] ?? null
@@ -115,6 +116,7 @@ export function createGate(guard: VibeGuard) {
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
         reason: "auto: memory write — the agent's own memory files are never blocked.",
         provenance: 'class-default',
+        latencyMs: performance.now() - t0,
       })
       return next()
     }
@@ -128,6 +130,7 @@ export function createGate(guard: VibeGuard) {
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
         reason: 'auto: the user approved an escalation for this exact command.', provenance: 'approval-click',
+        latencyMs: performance.now() - t0,
       })
       return next()
     }
@@ -161,6 +164,7 @@ export function createGate(guard: VibeGuard) {
       outcome: resolution.mode === 'auto' ? 'auto' : resolution.mode === 'deny' ? 'deny' : 'ask',
       reason: resolution.reason,
       provenance: resolution.provenance,
+      latencyMs: performance.now() - t0,
     }
     guard.audit.record(decision)
 
@@ -198,6 +202,8 @@ export function createGate(guard: VibeGuard) {
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined
       && !CATASTROPHIC.test(commandText)) {
       guard.execByScope.set(scope, exec)
+      const rvT0 = performance.now()
+      guard.reviewerUsage = null
       try {
         const v = await guard.reflect.justify({
           scope,
@@ -206,6 +212,11 @@ export function createGate(guard: VibeGuard) {
           reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
           userMessages: guard.userText?.recent(scope, 10) ?? [],
         }, call.fingerprint, exec.signal)
+        guard.telemetry?.event('reviewer-verdict', scope, {
+          verdict: v, latencyMs: Math.round(performance.now() - rvT0),
+          cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+          tokens: guard.reviewerUsage,
+        })
         if (v === 'allow') {
           guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
             reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
@@ -282,6 +293,11 @@ export function createAnswerer(guard: VibeGuard) {
     const userFlow = guard.currentTier() !== 'auto'
       || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined))
     const outcome = userFlow ? await next() : await decideAutoTier(req, scope)
+    // Telemetry: the final resolution of every ask — user click (ask tier) or
+    // plugin decision (auto tier). Pairs with the gate's `ask` decision row.
+    guard.telemetry?.event('ask-outcome', scope, {
+      outcome: String(outcome), tool: req.toolName ?? null, callId: req.callId ?? null,
+    })
     if (outcome !== 'allowed-once') return outcome
 
     if (!userFlow) {
@@ -332,6 +348,10 @@ export function createAnswerer(guard: VibeGuard) {
       if (rule !== undefined) {
         const wording = guard.userText?.wordingOf(scope, rule.text) ?? rule.text
         guard.rules.confirm(rule.id, scope, wording)
+        guard.telemetry?.event('rule-write', scope, {
+          ruleId: rule.id, action: rule.action, target: rule.target, effect: rule.effect,
+          ruleScope: rule.scope, sessionId: rule.sessionId, text: rule.text,
+        })
       }
     }
 
@@ -417,6 +437,8 @@ export function createAnswerer(guard: VibeGuard) {
     // to degrade judgment). The agent's justification travels only as an untrusted
     // label inside the flagged reason.
     let verdict
+    const rvT0 = performance.now()
+    guard.reviewerUsage = null
     guard.execByScope.set(scope, { agent: req.agent })
     try {
       verdict = await guard.reflect.justify({
@@ -429,6 +451,11 @@ export function createAnswerer(guard: VibeGuard) {
     } finally {
       guard.execByScope.delete(scope)
     }
+    guard.telemetry?.event('reviewer-verdict', scope, {
+      verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
+      cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
+      tokens: guard.reviewerUsage,
+    })
 
     if (verdict === 'allow') {
       // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
