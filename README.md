@@ -50,9 +50,9 @@ Two layers, each doing what it is best at.
 
 ## What it does
 
-- **Reads the whole command**, never just the start. `a && rm -rf x` is judged by its worst part. Anything it cannot parse is treated as unknown.
+- **Reads the whole command**, never just the start. `a && rm -rf x` is judged by its worst part. Anything it cannot parse is treated as unknown and never auto-passes.
 - **Lets safe work through:** reads, project edits, `npm test`.
-- **Pauses once** on network, outside-project and destructive calls. The identical retry runs.
+- **Pauses once** on network, outside-project, destructive and unparseable calls. The identical retry runs.
 - **Blocks secrets outright.** No rule, grant or setting lifts it.
 - **Never blocks the agent's memory notes**, so nothing is lost to a policy fence.
 - **Shows why.** Every decision is logged in the sidebar tab.
@@ -64,24 +64,25 @@ tool call -> classify (full command, no prefix match)
    memory write? ............. pass
    secrets / your deny rule? . DENY (nothing lifts it)
    in trust ledger? .......... pass
-   class default auto? ....... pass
+   class default auto? ....... pass   (unparseable commands never pass here)
    else ...................... reviewer -> allow once | ask you
 ```
 
 1. **Memory** writes pass (deleting memory and exfiltration keep their gating).
-2. **Secrets** deny tier. Nothing overrides it.
+2. **Secrets** deny tier. Nothing overrides it — not a tier change, not a rule, not the reviewer.
 3. **Your deny rules.** Permanent until you revoke them.
-4. **Network:** default-deny; a domain you approve is allowed for the session.
+4. **Network:** default-deny; a domain you approve is allowed for the session. Only plain read-only `curl`/`wget` fetches ride the auto-pass — `ssh`, `scp`, `git clone`, uploads and installs all need an allowlist entry.
 5. **Trust ledger:** a grant is the exact parsed command + resolved target, never a glob. `rm -rf build/` approved does not cover `rm -rf ../data`.
-6. **Class default** (`auto` / `ask`). A table `deny` becomes an ask, so you can still approve it.
-7. **Reviewer** (if enabled) on calls that would ask. Otherwise **you** are asked. No answerer means denied (fail closed).
+6. **Unparseable commands** (`$VAR`, `$(...)`, `-c`/`-e` payloads) never auto-pass on their class — at any tier. The reviewer decides them, or you do.
+7. **Class default** (`auto` / `ask`). The two tiers are `auto` (the table below) and `ask` (guard off — the host's rules decide; only the secrets tier and rule writes keep their guard).
+8. **Reviewer** (if enabled) on calls that would ask. Otherwise **you** are asked. No answerer means denied (fail closed).
 
 | Class | Default | Examples |
 |---|---|---|
 | `read-only` | auto | `ls`, `cat`, `grep`, `git status/diff` |
 | `workspace-write` | auto | write/edit inside the workspace |
 | `exec` | auto | parsed commands that cross no boundary |
-| `network` | pause once | `curl`, `pip/npm install`, `git push` |
+| `network` | pause once | `curl`, `ssh`, `pip/npm install`, `git push` |
 | `outside-workspace` | pause once | writes, `cp`/`mv`, redirects outside |
 | `destructive` | auto inside, pause outside | `rm`, `git reset --hard`, `chmod -R` |
 | `catastrophic` | **always asks you** | `rm -rf /` or `~`, `dd if=`, `mkfs`, `DROP`, force-push |
@@ -124,9 +125,9 @@ autoReview:
 
 ## Using it
 
-- **Tiers** (right-sidebar tab, or the chat-box access dropdown): `auto` = the table above, `ask` = strict (ask at every boundary), `deny` = auto table + approval policy `never`. They move the real knobs (`workspace-write` + approval policy). No fake preset is registered.
-- **Web research phrase:** if your latest message says e.g. "pls research in the web for X", plain `curl`/`wget` fetches run unprompted **for that turn only**. Uploads, `curl | sh`, `ssh`, `git push` and installs are not covered. Only your typed words count.
-- **Rules:** the agent may *propose* a rule; only a confirmed call writes one, using your own wording. `allow` is exact, never a glob; `deny` / `never-read` are permanent until you revoke. Stored in `~/.dsh/vibe-guard-rules.jsonl`.
+- **Tiers** (right-sidebar tab, or the chat-box access dropdown), **per session**: `auto` = the table above, `ask` = guard off (the host's rules decide; only the secrets tier and rule writes keep their guard). They move the real knobs (`workspace-write` + approval policy). No fake preset is registered. Switching the tier in one session never changes another.
+- **Web research phrase:** if your latest message says e.g. "pls research in the web for X", plain `curl`/`wget` fetches run unprompted **for that turn only**. Uploads, `curl -o file`, `curl | sh`, `ssh`, `git push` and installs are not covered. Only your typed words count.
+- **Rules:** the agent may *propose* a rule; only a confirmed call writes one, using your own wording. `allow` is exact, never a glob; `deny` / `never-read` are permanent until you revoke. Scope is `session` or `project` (a project rule covers every session opened in that checkout). Stored in `~/.dsh/vibe-guard-rules.jsonl`.
 
 ### Tools it adds
 
@@ -207,7 +208,7 @@ Prior art: [dsh-perm-guard](https://github.com/a903067276-rgb/dsh-perm-guard) (d
 ```bash
 node scripts/build.mjs                 # rebuild lib/ (committed lib/ is what runs)
 node scripts/validate-registration.mjs # run BEFORE any restart
-node --import tsx --test tests/acceptance.spec.ts tests/rules.spec.ts
+npm test                               # full suite (node:test + tsx)
 ```
 
 More: [WHAT-IT-DOES.md](WHAT-IT-DOES.md) (behavior as built).
