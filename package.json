@@ -72,6 +72,13 @@
     "capability",
     "dsh插件"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JoblessJoe/dsh-vibe-guard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/JoblessJoe/dsh-vibe-guard/issues"
+  },
   "license": "MIT",
   "engines": {
     "node": ">=20"
