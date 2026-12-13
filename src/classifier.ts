@@ -247,14 +247,14 @@ function isStandardSink(target: string): boolean {
   return STANDARD_SINKS.has(t)
 }
 
-/** A shell redirect token (`2>/dev/null`, `>out.txt`, `>&1`), not a command argument. */
+/** A shell redirect token (`2>/dev/null`, `>out.txt`, `>&1`, `&>out.txt`), not a command argument. */
 function isRedirectToken(word: string): boolean {
-  return /^[0-9]*(?:[<>]|&[0-9]+$)/.test(word)
+  return /^[0-9]*&?[<>]/.test(word) || /^&\d+$/.test(word)
 }
 
-/** Redirect targets (`2>/dev/null`, `> path`, `>> path`) are write targets, relative or absolute. */
+/** Redirect targets (`2>/dev/null`, `> path`, `>> path`, `&> path`) are write targets, relative or absolute. */
 function redirectTargets(part: string): string[] {
-  return [...part.matchAll(/(?:^|[\s;])[0-9]*>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
+  return [...part.matchAll(/(?:^|[\s;])[0-9]*&?>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
     .map((m) => m[2] ?? m[3] ?? m[4])
     .filter((t) => t !== undefined && t !== '' && !isStandardSink(t))
 }
@@ -351,7 +351,7 @@ export function classify(
   // The rule tool is its own class and can never be auto-allowed.
   if (tool === RULE_TOOL) cls = 'rule-write'
 
-  for (const part of parts) {
+  for (const [pi, part] of parts.entries()) {
     const argv = commandWords(part)
     const cmd = argv[0] ?? ''
     if (!cmd) continue // a bare grammar word (`done`, `fi`)
@@ -388,7 +388,7 @@ export function classify(
       const mod = argv[argv.indexOf('-m') + 1]
       if (argv.includes('-m') && !SAFE_MODULES.has(mod ?? '')) opaque = true // `python -m http.server` serves the cwd
       // `... | sh` / `... | python`: the interpreter reads its program from stdin, which is unseen code.
-      if (parts.indexOf(part) > 0 && argv.slice(1).filter((a) => !a.startsWith('-')).length === 0) opaque = true
+      if (pi > 0 && argv.slice(1).filter((a) => !a.startsWith('-')).length === 0) opaque = true
       cls = stricter(cls, 'exec')
     } else if (NETWORK.has(cmd)) {
       if (['npx', 'bunx', 'uvx', 'pipx'].includes(cmd)) {

@@ -238,6 +238,10 @@ export function createGate(guard: VibeGuard) {
     // the durable record.
     if (exec.callId !== undefined) {
       guard.requestsByCall.set(exec.callId, { tool: exec.name, capability, scope, host, fingerprint: call.fingerprint })
+      if (guard.requestsByCall.size > 500) {
+        const oldest = guard.requestsByCall.keys().next()
+        if (!oldest.done) guard.requestsByCall.delete(oldest.value)
+      }
       guard.capabilities.request(exec.name, capability, scope, exec.callId)
       // A rule call records a PROPOSAL while the question is open. It is not
       // authority: only the answerer, on a confirmed call, writes it.
@@ -309,6 +313,7 @@ export function createAnswerer(guard: VibeGuard) {
         guard.capabilities.settle(scope, req.callId)
         guard.requestsByCall.delete(req.callId)
         guard.commandByCall.delete(req.callId)
+        guard.rulesByCall.delete(req.callId)
       }
       return outcome
     }
@@ -353,6 +358,7 @@ export function createAnswerer(guard: VibeGuard) {
           ruleScope: rule.scope, sessionId: rule.sessionId, text: rule.text,
         })
       }
+      guard.rulesByCall.delete(req.callId)
     }
 
     // A network approval is a domain grant for the session.
@@ -362,7 +368,7 @@ export function createAnswerer(guard: VibeGuard) {
     // request. A persistent grant appears only after N identical prior approvals
     // (or an explicit user action in the UI) — never from the answerer deciding
     // on its own.
-    if (guard.ledger.countApproval(request.fingerprint) >= PRIOR_APPROVALS_TO_AUTO) {
+    if (guard.ledger.countApproval(request.fingerprint, request.scope) >= PRIOR_APPROVALS_TO_AUTO) {
       guard.ledger.grant(request.fingerprint, scope, 'approval')
       guard.capabilities.grant(request.tool, request.capability, scope, 'approval')
     }
