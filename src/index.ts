@@ -36,6 +36,7 @@ import { UserTextTracker } from './user-text.ts'
 import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, BUILTIN_RULES, type ReviewInput } from './reflect.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
+import { Telemetry, type TelemetryConfig } from './telemetry.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier.ts'
@@ -145,7 +146,7 @@ The rulesheet is editable by the user at any time, in their profile config (auto
 
 The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.`
 
-export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig } = {}) {
+export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
   const userText = new UserTextTracker()
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
@@ -234,6 +235,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       })
       const asm = new BlockAssembler()
       for await (const chunk of stream) asm.push(chunk)
+      // Telemetry: what this review cost. The gate reads it back off `core` and
+      // attaches it to the reviewer-verdict event. Null when no usage chunk came.
+      const u = asm.usage
+      core.reviewerUsage = u === undefined ? null
+        : { input: u.inputTokens, output: u.outputTokens,
+            total: u.totalTokens ?? u.inputTokens + u.outputTokens,
+            cacheRead: u.cacheReadTokens ?? null }
       const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
       return parseVerdict(text)
     } finally {
@@ -396,6 +404,23 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       ctx.tools.register({ ...tool, execute: executes[tool.name] })
       core.capabilities.declare(tool.name, capabilitiesForTool(tool.name))
     }
+  }
+
+  // Local telemetry (opt-in, default OFF): persist every decision and lifecycle
+  // event to a local SQLite DB for later analysis. Nothing is uploaded; the DB
+  // stays on this machine and is never part of the published package. Set up
+  // LAST so the startup event sees the final tier and auto-review config.
+  if (config.telemetry?.enabled === true) {
+    core.telemetry = new Telemetry(config.telemetry.dbPath)
+    core.audit.sink = (d) => core.telemetry?.decision(d)
+    core.telemetry.event('startup', null, {
+      dbPath: core.telemetry.dbPath,
+      tier: core.currentTier(),
+      autoReview: core.autoReview === null ? null
+        : { enabled: core.autoReview.enabled, classes: [...core.autoReview.classes] },
+      memoryRoots: core.memoryRoots.length,
+      tools: config.tools !== false,
+    })
   }
 
   return service

@@ -77,8 +77,10 @@ export function buildRoutes(
         const session = String(body.session ?? 'current')
         // The deny tier is never lifted by a tier change: applyTier keeps secrets = deny.
         // And the tier must move the session's real knobs, not just the class table.
+        const from = guard.currentTier()
         applyTier(session, tier)
         const view = guard.applyTier(tier)
+        guard.telemetry?.event('tier-change', session, { from, to: tier })
         return json({ ok: true, mode: view.mode, classes: view.classes })
       },
     },

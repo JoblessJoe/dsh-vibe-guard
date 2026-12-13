@@ -59,6 +59,18 @@ export class VibeGuard {
   readonly network = new NetworkGate()
   readonly capabilities = new CapabilityRegistry()
   readonly audit = new Audit()
+  /**
+   * Local telemetry sink (telemetry.ts). Null = off (default). When set, every
+   * audit decision and lifecycle event is persisted to a local SQLite DB for
+   * later analysis. Fail-safe: a broken sink never affects decisions.
+   */
+  telemetry: import('./telemetry.ts').Telemetry | null = null
+  /**
+   * Token usage of the LAST reviewer call, set by the reviewer closure right
+   * before it returns and read by the gate to attach to the reviewer-verdict
+   * event. Null = no usage reported (route error, aborted, or no usage chunk).
+   */
+  reviewerUsage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
   /** User rules. Only a confirmed call writes one; the store is the only writer. */
   readonly rules: RuleStore
   /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
