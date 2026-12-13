@@ -469,3 +469,27 @@ test('&> redirects are write targets, not stray arguments', () => {
   assert.equal(r.call.cls, 'workspace-write', '&> writes the target like > does')
   assert.ok(!r.call.paths.some((p) => p.includes('&')), 'the redirect operator is not a path')
 })
+
+test('the opaque-command floor holds in EVERY posture, including the steer table', () => {
+  const h = harness(DEFAULT_TABLE)
+  const echo = decide(h, 'bash', { command: 'echo $HOME' })
+  assert.equal(echo.call.opaque, true)
+  assert.equal(echo.resolution.mode, 'ask', 'a variable hides the effect — the class default cannot auto-allow it')
+  const strict = harness(STRICT_TABLE)
+  assert.equal(decide(strict, 'bash', { command: 'echo $HOME' }).resolution.mode, 'ask')
+  // A parsed command is unaffected.
+  assert.equal(decide(h, 'bash', { command: 'ls -la' }).resolution.mode, 'auto')
+})
+
+test('the mutating routes refuse a cross-site request', async () => {
+  const routes = buildRoutes(new VibeGuard(STRICT_TABLE))
+  const tier = routes.find((r) => r.path.endsWith('tier'))!
+  const res = await tier.handle(new Request('http://x/api/dsh-vibe-guard/tier', {
+    method: 'POST', headers: { 'sec-fetch-site': 'cross-site' }, body: JSON.stringify({ tier: 'auto' }),
+  }))
+  assert.equal(res.status, 403, 'a browser cross-site POST never reaches the route')
+  const ok = await tier.handle(new Request('http://x/api/dsh-vibe-guard/tier', {
+    method: 'POST', body: JSON.stringify({ session: 's1', tier: 'auto' }),
+  }))
+  assert.equal(ok.status, 200, 'a same-origin/local client is unaffected')
+})

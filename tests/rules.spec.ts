@@ -191,3 +191,30 @@ test('rules survive a restart through the append-only file', async () => {
   assert.equal(third.view('s1').length, 0, 'the revocation survives a restart')
   await import('node:fs').then((fs) => fs.unlinkSync(file))
 })
+
+test('a project-scoped rule applies across the sessions of the same checkout', () => {
+  const h = harness()
+  const { store, userText } = h
+  const project = '/home/jo/dsh/projects/vibe-guard'
+  const denyText = 'never touch secrets-dir'
+  userText.record('s1', userMsg(denyText))
+  const rule = store.propose({
+    action: 'destructive', target: `${project}/secrets-dir`, effect: 'deny',
+    scope: 'project', scopeKey: project, expiresAt: null, text: denyText,
+    request: 'vibe_guard_rule', sessionId: 's1',
+  })
+  assert.ok(store.confirm(rule.id, 's1', denyText) !== null, 'the user-sourced text confirms')
+  // A DIFFERENT session in the SAME project is covered...
+  assert.ok(store.denyMatch('s2', `${project}/secrets-dir/x`, null, project), 'the project rule covers session s2')
+  // ...and a different checkout is not.
+  assert.equal(store.denyMatch('s2', '/other/ws/secrets-dir/x', null, '/other/ws'), undefined)
+  const allowText = 'committing is always fine'
+  userText.record('s1', userMsg(allowText))
+  const allow = store.propose({
+    action: 'git commit', target: null, effect: 'allow', scope: 'project', scopeKey: project,
+    expiresAt: null, text: allowText, request: 'vibe_guard_rule', sessionId: 's1',
+  })
+  assert.ok(store.confirm(allow.id, 's1', allowText) !== null)
+  assert.ok(store.allowMatch('s9', 'git commit', 'git commit -m x', project), 'the allow rule covers another session of the project')
+  assert.equal(store.allowMatch('s9', 'git commit', 'git commit -m x', '/other/ws'), undefined)
+})

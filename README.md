@@ -109,7 +109,7 @@ autoReview:
   provider: <route>        # optional; default = the session's own model route
   model: <model-id>        # optional; no second model needed in VRAM
   timeoutMs: 15000
-  classes: [network, outside-workspace, destructive]
+  classes: [network, outside-workspace, destructive, exec]  # default set
   maxPerSession: 50
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging

@@ -212,3 +212,12 @@ it('an unparseable escalation reason fails closed to a block', async () => {
   assert.equal(outcome, 'rejected')
   assert.equal(h.wasPrompted(), false)
 })
+
+it('a negated plugin_manager mention is not authorization', async () => {
+  const ut = new UserTextTracker()
+  ut.record('s1', { source: { kind: 'user' }, content: 'do NOT install dsh-foo, and never remove anything' })
+  const h = answererHarness('unavailable', ut)
+  const outcome = await h.request(pmReq(JSON.stringify({ action: 'install_bundle', target: 'dsh-foo' })))
+  assert.equal(outcome, 'rejected', '"do NOT install dsh-foo" must not read as authorization')
+  assert.equal(h.wasPrompted(), false)
+})

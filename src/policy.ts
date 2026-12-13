@@ -28,9 +28,11 @@ export const STRICT_TABLE: ClassTable = {
   network: 'ask', destructive: 'ask', secrets: 'deny', 'rule-write': 'ask',
 }
 
-/** Vibe Guard off: the host's own sandbox/approval rules decide. Only secrets and rule-write keep their guard. */
+/** Vibe Guard off: the host's own sandbox/approval rules decide. The secrets tier,
+ *  rule-write and the opaque-command floor keep their guard — the promise "never
+ *  auto-allow what cannot be parsed" holds at every tier. */
 export const OFF_TABLE: ClassTable = {
-  'read-only': 'auto', 'workspace-write': 'auto', exec: 'auto', 'outside-workspace': 'auto',
+  'read-only': 'auto', 'workspace-write': 'auto', exec: 'ask', 'outside-workspace': 'auto',
   network: 'auto', destructive: 'auto', secrets: 'deny', 'rule-write': 'ask',
 }
 
@@ -80,6 +82,8 @@ export interface PolicyInput {
   insideWorkspace?: boolean
   /** The user's latest message asked for web research (user-sourced text only). */
   webResearch?: boolean
+  /** The project key (workspace root) for `scope: 'project'` rules. */
+  project?: string
 }
 
 /** A read-only fetch: curl/wget, no upload, non-GET verb, or file-writing output flag, output piped only into read-only filters. */
@@ -133,7 +137,7 @@ export class Policy {
 
     // 2. User deny rules, permanent once written.
     if (this.rules !== null) {
-      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.host)
+      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.host, input.project)
       if (deny !== undefined) {
         const reason = `deny tier: user rule "${deny.text}" (confirmed ${new Date(deny.at).toISOString()}) covers this call. A deny rule cannot be overridden by an allow rule, a grant, or a tier change.`
         return {
@@ -184,7 +188,7 @@ export class Policy {
     // 4. User allow rule — authority is the confirmed call, keyed on the action,
     // never a glob. A deny rule has already been checked above and always wins.
     if (this.rules !== null) {
-      const allow = this.rules.allowMatch(input.scope, input.ruleAction ?? input.fingerprint, input.commandPart ?? '')
+      const allow = this.rules.allowMatch(input.scope, input.ruleAction ?? input.fingerprint, input.commandPart ?? '', input.project)
       if (allow !== undefined) {
         const reason = `auto: user rule "${allow.text}" (confirmed ${new Date(allow.at).toISOString()}, scope ${allow.scope}) allows this action.`
         return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
@@ -200,17 +204,17 @@ export class Policy {
       return { mode: 'auto', reason, provenance: capGrant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
-    // 6. An unparseable command can never reach the class default as auto. The
+    // 6. An unparseable command can never reach the class default as auto — at
+    //    ANY tier, including the strict table where most classes are auto. The
     //    promise is "never auto-allow what cannot be parsed": a variable, a command
     //    substitution or a `-c` payload hides the effect, so the class the parser
     //    picked (often read-only for `echo $HOME`) is not evidence of safety. User-
     //    sourced authority above still covers it — the user approved that exact
     //    string — but the class default alone cannot.
-    if (input.opaque === true && this.strict) {
+    if (input.opaque === true) {
       const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
       return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
-    // In the steer posture opaque text is judged by the classifier's destructive-signature check instead.
 
     // 7. Destructive is scoped by where it lands. Deleting inside the workspace is
     //    ordinary work the sandbox already covers, so `rm build/` runs. The same

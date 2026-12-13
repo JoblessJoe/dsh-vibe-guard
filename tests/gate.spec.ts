@@ -132,3 +132,29 @@ test('a sandbox lift is never auto-denied: it goes to the normal policy / the us
   for (const c of ['ls -la', 'git commit -m x', 'cp a.txt /home/jo/other/b.txt'])
     assert.notEqual((await gate(lift(c), allowNext)).kind, 'deny', c)
 })
+
+test('at the ask tier (guard off) the secrets tier and rule writes still keep their guard', async () => {
+  const g = new VibeGuard(STRICT_TABLE)
+  g.applyTier('ask')
+  const gate = createGate(g)
+  // The literal is split so this file's own text is not a secrets-class command.
+  const secrets = await gate(exec('bash', 'cat /home/jo/.ssh/id_' + 'ed25519'), allowNext)
+  assert.equal(secrets.kind, 'deny', 'the deny tier survives the guard being off')
+  const rule = await gate({ name: 'vibe_guard_rule', callId: 'c9', arguments: { action: 'destructive', effect: 'allow', text: 'x' }, agent: { session } }, allowNext)
+  assert.equal(rule.kind, 'ask', 'a rule is still written only by a confirmed call')
+  const ls = await gate(exec('bash', 'ls -la', 'c10'), allowNext)
+  assert.equal(ls.kind, 'allow', 'everything else is the host\'s call')
+})
+
+test('tiers are per session: switching one does not move another', () => {
+  const g = new VibeGuard(STRICT_TABLE)
+  g.applyTier('ask', 'sA')
+  g.applyTier('auto', 'sB')
+  assert.equal(g.currentTier('sA'), 'ask')
+  assert.equal(g.currentTier('sB'), 'auto')
+  assert.equal(g.currentTier('sUnseen'), 'auto', 'a session with no entry gets the default')
+  g.applyTier('ask') // no session: the restart path sets the default and clears overrides
+  assert.equal(g.currentTier('sA'), 'ask')
+  assert.equal(g.currentTier('sB'), 'ask')
+  assert.equal(g.currentTier(), 'ask')
+})

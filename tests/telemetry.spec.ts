@@ -98,3 +98,24 @@ test('a throwing sink never breaks audit.record', () => {
   assert.equal(d.id, 'd1')
   assert.equal(audit.size, 1)
 })
+
+test('retention drops rows older than the window at startup', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vg-retention-'))
+  try {
+    const dbPath = join(dir, 'telemetry.sqlite')
+    const t1 = new Telemetry(dbPath)
+    const old = Date.now() - 40 * 24 * 60 * 60 * 1000
+    t1.decision(decision({ id: 'old', at: old }))
+    t1.decision(decision({ id: 'new', at: Date.now() }))
+    t1.close()
+    // Reopen with the default 30-day window: the 40-day-old row is dropped.
+    const t2 = new Telemetry(dbPath)
+    const db = new DatabaseSync(dbPath)
+    const ids = (db.prepare('SELECT id FROM decisions').all() as any[]).map((r) => r.id)
+    db.close() // an open node:sqlite handle keeps node:test alive
+    assert.deepEqual(ids.sort(), ['new'], 'the old row is pruned, the fresh one stays')
+    t2.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
