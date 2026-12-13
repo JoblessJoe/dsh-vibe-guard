@@ -19,6 +19,17 @@ const json = (body: unknown, status = 200): Response =>
     headers: { 'content-type': 'application/json' },
   })
 
+/**
+ * Defense in depth for the mutating routes. The host gateway already fences every
+ * /api request (`packages/client/connection/src/api-request-trust.ts`: Host fence,
+ * `sec-fetch-site: cross-site` refusal, Origin fence), so a cross-site POST from a
+ * browser cannot reach these. The check here costs nothing and keeps the routes safe
+ * even if they were ever served behind a different front door. A non-browser local
+ * client (curl, the CLI) sends no Sec-Fetch-Site and is unaffected.
+ */
+const crossSite = (request: Request): boolean =>
+  request.headers.get('sec-fetch-site') === 'cross-site'
+
 export interface Route {
   path: string
   methods: string[]
@@ -59,6 +70,7 @@ export function buildRoutes(
       path: '/api/dsh-vibe-guard/revoke',
       methods: ['POST'],
       handle: async (request) => {
+        if (crossSite(request)) return json({ ok: false, code: 'crossSite' }, 403)
         const body = await request.json().catch(() => ({})) as { fingerprint?: string; session?: string }
         const fingerprint = String(body.fingerprint ?? '')
         if (fingerprint === '') return json({ ok: false, code: 'missingFingerprint' }, 400)
@@ -71,6 +83,7 @@ export function buildRoutes(
       path: '/api/dsh-vibe-guard/tier',
       methods: ['POST'],
       handle: async (request) => {
+        if (crossSite(request)) return json({ ok: false, code: 'crossSite' }, 403)
         const body = await request.json().catch(() => ({})) as { session?: string; tier?: string }
         const tier = String(body.tier ?? '')
         if (tier !== 'auto' && tier !== 'ask') return json({ ok: false, code: 'invalidTier' }, 400)

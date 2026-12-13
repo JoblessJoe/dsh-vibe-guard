@@ -6,7 +6,7 @@
  * @module dsh-vibe-guard/guard
  */
 
-import { Policy, DEFAULT_TABLE, OFF_TABLE, type ClassTable } from './policy.ts'
+import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
 import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
 import type { Reflector } from './reflect.ts'
@@ -66,11 +66,10 @@ export class VibeGuard {
    */
   telemetry: import('./telemetry.ts').Telemetry | null = null
   /**
-   * Token usage of the LAST reviewer call, set by the reviewer closure right
-   * before it returns and read by the gate to attach to the reviewer-verdict
-   * event. Null = no usage reported (route error, aborted, or no usage chunk).
+   * Token usage of the LAST reviewer call — REMOVED as shared state (it raced
+   * between concurrent reviews). Usage now travels through the reviewer's
+   * onUsage callback (see reflect.ts / gate.ts); the field is gone on purpose.
    */
-  reviewerUsage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
   /** User rules. Only a confirmed call writes one; the store is the only writer. */
   readonly rules: RuleStore
   /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
@@ -152,7 +151,7 @@ export class VibeGuard {
     const caps = this.capabilities.view(session)
     const rules = this.rules.view(session)
     return {
-      mode: this.currentTier(),
+      mode: this.currentTier(session),
       classes: this.policy.table,
       // Secrets prefixes plus the user's confirmed deny / never-read targets: the
       // deny tier is what a rule can add to, never what it can lift.
@@ -169,34 +168,32 @@ export class VibeGuard {
   }
 
   /**
-   * The tier the user sees. It is the classifier's effective stance, not a
-   * permission preset name — a plugin cannot contribute a named preset
-   * (`auto` is reserved for the Auto integration, `custom` cannot be persisted).
+   * The tier the user selected, PER SESSION. The class table is global policy,
+   * but the tier is a user pick: switching it in session A must not silently
+   * change what session B enforces while B keeps the old host knobs. A session
+   * with no entry falls back to the default (the last tier applied without a
+   * session id — what a restart restores).
    */
-  /** The tier the user selected. Reported as-is: the secrets deny tier is not the mode. */
-  private tier: 'auto' | 'ask' = 'auto' // `ask` = Vibe Guard off
+  private tiers = new Map<string, 'auto' | 'ask'>()
+  private defaultTier: 'auto' | 'ask' = 'auto' // `ask` = Vibe Guard off
 
   /**
-   * Apply a tier to the class table. The secrets deny tier is never lifted.
-   *
-   * `auto` = the steer table (pause once on dangerous, never fully silent); `ask` = the strict
-   * table, i.e. Vibe Guard off. There is no deny tier: only the secrets class denies.
+   * Apply a tier. Without a session id it becomes the DEFAULT for sessions
+   * without their own entry (and clears per-session overrides — the restart
+   * path); with one, it moves only that session. The secrets deny tier and the
+   * rule-write confirmation are never lifted by a tier change.
    */
-  applyTier(tier: 'auto' | 'ask'): VibeGuardView {
-    this.tier = tier
-    for (const cls of Object.keys(this.policy.table)) {
-      // secrets is never lifted; rule-write can never be auto, so a tier change
-      // must not make the rule tool self-approving.
-      if (cls === 'secrets' || cls === 'rule-write') continue
-      // A `deny` tier is the headless stance: the approval policy is `never`, so a
-      // class that would ask has nobody to answer it. The table still says ask — the
-      // policy resolves it — because a deny here is an escalation, not a silent block.
-      this.policy.table[cls as keyof typeof this.policy.table] = (tier === 'ask' ? OFF_TABLE : DEFAULT_TABLE)[cls as keyof ClassTable]
+  applyTier(tier: 'auto' | 'ask', sessionId?: string): VibeGuardView {
+    if (sessionId === undefined) {
+      this.tiers.clear()
+      this.defaultTier = tier
+    } else {
+      this.tiers.set(sessionId, tier)
     }
-    return this.view('current')
+    return this.view(sessionId ?? 'current')
   }
 
-  currentTier(): 'auto' | 'ask' {
-    return this.tier
+  currentTier(sessionId?: string): 'auto' | 'ask' {
+    return sessionId === undefined ? this.defaultTier : (this.tiers.get(sessionId) ?? this.defaultTier)
   }
 }

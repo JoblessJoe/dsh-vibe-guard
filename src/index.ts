@@ -113,8 +113,10 @@ export class VibeGuardService extends Service {
    * `ask`; they differ only in the class table, which is plugin state.
    */
   apply(sessionId: string, tier: Tier): void {
-    this.core.applyTier(tier)
-    // The tier survives a restart.
+    // Per-session: switching the tier in one session must not silently change
+    // what another session enforces. The file stores the DEFAULT for sessions
+    // that have no tier of their own yet (what a restart restores).
+    this.core.applyTier(tier, sessionId)
     try { mkdirSync(dirname(TIER_FILE), { recursive: true }); writeFileSync(TIER_FILE, JSON.stringify({ tier })) } catch { /* best effort */ }
     // Off must not touch the host knobs: the user's own pick (full access, read-only) stays.
     if (tier !== 'auto') return
@@ -196,7 +198,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const autoReviewCfg = config.autoReview ?? {}
   core.autoReview = {
     enabled: autoReviewCfg.enabled !== false,
-    classes: new Set(autoReviewCfg.classes ?? ['network', 'outside-workspace', 'destructive']),
+    // `exec` is reviewed too: with the opaque-command floor, an unparseable call
+    // (a `-c` payload, a variable) is an ask, and the reviewer is what lets a
+    // routine one through without a prompt — more reviewer calls, fewer interruptions.
+    classes: new Set(autoReviewCfg.classes ?? ['network', 'outside-workspace', 'destructive', 'exec']),
   }
   const reviewProvider = autoReviewCfg.provider
   const reviewModel = autoReviewCfg.model
@@ -209,7 +214,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     deny: [...(rs.deny ?? [])],
     environment: [...(rs.environment ?? [])],
   }
-  core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal) => {
+  core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: { input: number; output: number; total: number; cacheRead: number | null } | null) => void) => {
     const exec = core.execByScope.get(input.scope)
     const header = exec?.agent?.session?.requestHeader?.() as { config?: { provider?: string; model?: string } } | undefined
     const provider = reviewProvider ?? header?.config?.provider
@@ -235,13 +240,14 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       })
       const asm = new BlockAssembler()
       for await (const chunk of stream) asm.push(chunk)
-      // Telemetry: what this review cost. The gate reads it back off `core` and
-      // attaches it to the reviewer-verdict event. Null when no usage chunk came.
+      // Telemetry: what this review cost. Usage travels through the callback —
+      // never a shared field, which raced between concurrent reviews. Null when
+      // no usage chunk came.
       const u = asm.usage
-      core.reviewerUsage = u === undefined ? null
+      onUsage?.(u === undefined ? null
         : { input: u.inputTokens, output: u.outputTokens,
             total: u.totalTokens ?? u.inputTokens + u.outputTokens,
-            cacheRead: u.cacheReadTokens ?? null }
+            cacheRead: u.cacheReadTokens ?? null })
       const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
       return parseVerdict(text)
     } finally {
@@ -375,7 +381,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       const cwd = exec?.agent?.session?.header?.cwd ?? process.cwd()
       const command = String(args.command ?? '')
       const call = classify('bash', { command }, cwd, (p) => resolvePath(p))
-      core.execByScope.set(scope, exec)
+      // Ownership-based: a parallel call's in-flight exec must not be replaced
+      // (or deleted) by this one.
+      const ownsExec = !core.execByScope.has(scope)
+      if (ownsExec) core.execByScope.set(scope, exec)
       try {
         const verdict = await core.reflect!.justify({
           scope, command, cls: call.cls,
@@ -383,7 +392,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
           userMessages: core.userText?.recent(scope) ?? [],
         }, call.fingerprint, exec?.signal)
         return { verdict, next: verdict === 'allow' ? 'Run the exact command again now; it passes once.' : 'The user must decide: run it again and the user will be asked.' }
-      } finally { core.execByScope.delete(scope) }
+      } finally { if (ownsExec) core.execByScope.delete(scope) }
     },
     // Body runs only after the USER approved (the gate always asks for this tool).
     vibe_guard_escalate: () => ({ approved: true, next: 'Run the exact command again now; it passes once.' }),
@@ -416,7 +425,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // stays on this machine and is never part of the published package. Set up
   // LAST so the startup event sees the final tier and auto-review config.
   if (config.telemetry?.enabled === true) {
-    core.telemetry = new Telemetry(config.telemetry.dbPath)
+    core.telemetry = new Telemetry(config.telemetry.dbPath, config.telemetry.retentionDays)
     core.audit.sink = (d) => core.telemetry?.decision(d)
     core.telemetry.event('startup', null, {
       dbPath: core.telemetry.dbPath,

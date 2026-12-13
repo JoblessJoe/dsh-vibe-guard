@@ -18,6 +18,7 @@ import { capabilityFor } from './capabilities.ts'
 import { CATASTROPHIC, ESCALATE_TOOL } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
+import { projectKeyOf } from './rules.ts'
 import { resolve as pathResolve } from 'node:path'
 
 export interface GateExec {
@@ -35,7 +36,7 @@ export type GateDecision =
   | { kind: 'ask'; reason?: string; displayReason?: Record<string, string> }
 
 /** Classes that bounce once for reflection instead of asking at once. */
-const SOFT = new Set(['network', 'outside-workspace', 'destructive'])
+const SOFT = new Set(['network', 'outside-workspace', 'destructive', 'exec'])
 
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
@@ -80,16 +81,18 @@ export function createGate(guard: VibeGuard) {
     }
 
     // Intervene only when the Vibe Guard preset is selected: tier not off AND the host sandbox is its preset.
-    if (guard.currentTier() === 'ask' || !guard.hostIsPreset(exec.agent?.session?.id ?? 'session:anonymous')) return next()
-
     const args = (exec.arguments ?? {}) as Record<string, unknown>
     const session = exec.agent?.session
+    const scope = session?.id ?? 'session:anonymous'
+    if (!guard.hostIsPreset(scope)) return next()
     const root = session?.header?.cwd ?? process.cwd()
     const t0 = performance.now()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
-    const scope = session?.id ?? 'session:anonymous'
     const host = call.hosts[0] ?? null
     const capability = capabilityFor(call.cls, call.paths[0] ?? host)
+    // `scope: 'project'` rules key on the workspace root, so they apply across
+    // every session opened in this checkout.
+    const project = projectKeyOf(root)
 
     // Every classified call remembers its raw command + class, so the answerer can
     // review host-side sandbox escalations that never produced a vibe-guard ask.
@@ -124,7 +127,7 @@ export function createGate(guard: VibeGuard) {
     // A user-approved escalation lifts the secrets deny for THIS exact call, once.
     // A user-written deny / never-read rule is never lifted.
     if (guard.reflect !== null && call.cls === 'secrets'
-      && guard.rules.denyMatch(scope, call.paths[0] ?? null, host) === undefined
+      && guard.rules.denyMatch(scope, call.paths[0] ?? null, host, project) === undefined
       && guard.reflect.takeEscalation(scope, call.fingerprint)) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
@@ -151,7 +154,20 @@ export function createGate(guard: VibeGuard) {
       opaque: call.opaque,
       insideWorkspace: call.insideWorkspace,
       webResearch: guard.userText?.webResearchActive(scope) === true,
+      project,
     })
+
+    // Guard off (ask tier): the host's own rules decide everything — EXCEPT the
+    // two things that are never lifted: the secrets deny tier and the rule-write
+    // confirmation. (The gate used to stand down completely here, which also left
+    // `cat ~/.ssh/id_rsa` to the host sandbox — and workspace-write does not block
+    // reads outside the workspace.)
+    let mode = resolution.mode
+    let reason = resolution.reason
+    if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && !isRule) {
+      mode = 'auto'
+      reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets deny tier and rule writes keep their guard."
+    }
 
     const decision = {
       id: exec.callId ?? crypto.randomUUID(),
@@ -161,18 +177,18 @@ export function createGate(guard: VibeGuard) {
       command: call.summary,
       fingerprint: call.fingerprint,
       cls: call.cls,
-      outcome: resolution.mode === 'auto' ? 'auto' : resolution.mode === 'deny' ? 'deny' : 'ask',
-      reason: resolution.reason,
+      outcome: mode === 'auto' ? 'auto' : mode === 'deny' ? 'deny' : 'ask',
+      reason,
       provenance: resolution.provenance,
       latencyMs: performance.now() - t0,
     }
     guard.audit.record(decision)
 
-    if (resolution.mode === 'deny') {
+    if (mode === 'deny') {
       // The hint is what the agent sees: escalate to the user, do not work around it.
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
-    if (resolution.mode === 'auto') return next()
+    if (mode === 'auto') return next()
 
     // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
     // Peek, don't consume: an `ask` verdict must survive for the dedupe check below
@@ -201,9 +217,15 @@ export function createGate(guard: VibeGuard) {
       && guard.reflect.autoReviewAllowed(scope)
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined
       && !CATASTROPHIC.test(commandText)) {
-      guard.execByScope.set(scope, exec)
+      // Ownership-based: a parallel call in the same session must not have the
+      // in-flight exec replaced under this review (and the delete must not drop
+      // the other call's entry).
+      const ownsExec = !guard.execByScope.has(scope)
+      if (ownsExec) guard.execByScope.set(scope, exec)
       const rvT0 = performance.now()
-      guard.reviewerUsage = null
+      // Usage travels through the callback, not a shared field: two concurrent
+      // reviews would otherwise attribute each other's tokens.
+      let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
       try {
         const v = await guard.reflect.justify({
           scope,
@@ -211,11 +233,11 @@ export function createGate(guard: VibeGuard) {
           cls: call.cls,
           reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
           userMessages: guard.userText?.recent(scope, 10) ?? [],
-        }, call.fingerprint, exec.signal)
+        }, call.fingerprint, exec.signal, (u) => { usage = u })
         guard.telemetry?.event('reviewer-verdict', scope, {
           verdict: v, latencyMs: Math.round(performance.now() - rvT0),
           cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
-          tokens: guard.reviewerUsage,
+          tokens: usage,
         })
         if (v === 'allow') {
           guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
@@ -225,7 +247,7 @@ export function createGate(guard: VibeGuard) {
         // An `ask` verdict is stored by justify() with a TTL: a retry of the same
         // command reuses it via takeVerdict above instead of paying for a second review.
       } finally {
-        guard.execByScope.delete(scope)
+        if (ownsExec) guard.execByScope.delete(scope)
       }
     }
 
@@ -246,12 +268,15 @@ export function createGate(guard: VibeGuard) {
       // A rule call records a PROPOSAL while the question is open. It is not
       // authority: only the answerer, on a confirmed call, writes it.
       if (isRule) {
+        const ruleScope = String(args.scope ?? 'session') as RuleScope
         const rule = guard.rules.propose({
           action: String(args.action ?? ''),
           target: ruleTargetPath(args, root),
           effect: String(args.effect ?? 'allow') as RuleEffect,
-          scope: String(args.scope ?? 'session') as RuleScope,
-          scopeKey: scope,
+          scope: ruleScope,
+          // A project rule keys on the workspace root so it applies across the
+          // sessions of this checkout; a session rule keys on the session.
+          scopeKey: ruleScope === 'project' ? project : scope,
           expiresAt: typeof args.ttl === 'number' ? Date.now() + args.ttl * 1000 : null,
           text: String(args.text ?? ''),
           // The agent's phrasing, kept separate from the user's wording.
@@ -286,6 +311,22 @@ export function createAnswerer(guard: VibeGuard) {
    *  exist precisely so no automated judge can wave them through. */
   const NEVER_REVIEWABLE = new Set(['secrets', 'rule-write'])
 
+  /**
+   * Whether one of the user's messages names `needle` WITHOUT negating it.
+   * A negation ("do NOT install X", "never remove X") inside the 80 characters
+   * before the mention disqualifies it: a substring match on "install" alone
+   * read "do not install dsh-foo" as authorization for that exact install.
+   */
+  const NEGATION = /\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b/i
+  function userNamed(messages: string[], needle: string): boolean {
+    const lower = needle.toLowerCase()
+    return messages.some((m) => {
+      const idx = m.toLowerCase().indexOf(lower)
+      if (idx < 0) return false
+      return !NEGATION.test(m.slice(Math.max(0, idx - 80), idx))
+    })
+  }
+
   return async function answerer(req: any, next: () => Promise<string>): Promise<string> {
     const scope = req.agent?.session?.id ?? 'session:anonymous'
     const request = guard.requestsByCall.get(req.callId)
@@ -294,7 +335,7 @@ export function createAnswerer(guard: VibeGuard) {
     // reach the UI at ANY tier — they are how the user grants authority. Everything
     // else at the `ask` tier also goes to the UI (guard off); at the auto tier it is
     // decided here with ZERO prompts.
-    const userFlow = guard.currentTier() !== 'auto'
+    const userFlow = guard.currentTier(scope) !== 'auto'
       || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined))
     const outcome = userFlow ? await next() : await decideAutoTier(req, scope)
     // Telemetry: the final resolution of every ask — user click (ask tier) or
@@ -408,8 +449,10 @@ export function createAnswerer(guard: VibeGuard) {
       } catch { /* unparseable reason: the reviewer sees the raw reason */ }
       if (PM_READONLY.has(action)) return 'allowed-once'
       const asked = guard.userText?.recent(scope, 5) ?? []
-      const named = asked.some((m) => (target !== '' && m.includes(target))
-        || (action !== '' && m.toLowerCase().includes(action.toLowerCase())))
+      // A mention counts only when the user did NOT negate it: "do NOT install
+      // dsh-foo" must not read as authorization for `install_bundle dsh-foo`.
+      const named = (target !== '' && userNamed(asked, target))
+        || (action !== '' && userNamed(asked, action))
       if (named) return 'allowed-once'
     }
 
@@ -444,8 +487,9 @@ export function createAnswerer(guard: VibeGuard) {
     // label inside the flagged reason.
     let verdict
     const rvT0 = performance.now()
-    guard.reviewerUsage = null
-    guard.execByScope.set(scope, { agent: req.agent })
+    const ownsExec = !guard.execByScope.has(scope)
+    if (ownsExec) guard.execByScope.set(scope, { agent: req.agent })
+    let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
     try {
       verdict = await guard.reflect.justify({
         scope,
@@ -453,14 +497,14 @@ export function createAnswerer(guard: VibeGuard) {
         cls: cmdInfo?.cls ?? 'exec',
         reason: `flagged by the safety layer: ${reason}`,
         userMessages: guard.userText?.recent(scope, 10) ?? [],
-      }, fp, req.signal)
+      }, fp, req.signal, (u) => { usage = u })
     } finally {
-      guard.execByScope.delete(scope)
+      if (ownsExec) guard.execByScope.delete(scope)
     }
     guard.telemetry?.event('reviewer-verdict', scope, {
       verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
       cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
-      tokens: guard.reviewerUsage,
+      tokens: usage,
     })
 
     if (verdict === 'allow') {

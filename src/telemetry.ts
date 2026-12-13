@@ -34,7 +34,12 @@ export interface TelemetryConfig {
   enabled?: boolean
   /** Override the DB location. Default `~/.dsh/vibe-guard/telemetry.sqlite`. */
   dbPath?: string
+  /** Drop rows older than this many days at startup. Default 30; 0 = keep forever. */
+  retentionDays?: number
 }
+
+/** Default retention: a month of decisions is plenty for the weekly check-in. */
+export const DEFAULT_RETENTION_DAYS = 30
 
 /** A Decision plus the gate's own processing time in milliseconds. */
 export interface TelemetryDecision extends Decision {
@@ -58,7 +63,7 @@ export class Telemetry {
   private dead = false
   private warned = false
 
-  constructor(dbPath?: string) {
+  constructor(dbPath?: string, retentionDays: number = DEFAULT_RETENTION_DAYS) {
     this.dbPath = dbPath ?? join(homedir(), '.dsh', 'vibe-guard', 'telemetry.sqlite')
     try {
       mkdirSync(dirname(this.dbPath), { recursive: true })
@@ -96,6 +101,15 @@ export class Telemetry {
         CREATE INDEX IF NOT EXISTS idx_events_kind ON events (kind);
       `)
       try { chmodSync(this.dbPath, 0o600) } catch { /* best effort */ }
+      // Retention: a long-lived opt-in DB must not grow forever. Old rows are
+      // dropped at startup (indexed on `at`, so this is cheap). 0 = keep forever.
+      if (retentionDays > 0) {
+        try {
+          const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000
+          this.db.prepare('DELETE FROM decisions WHERE at < ?').run(cutoff)
+          this.db.prepare('DELETE FROM events WHERE at < ?').run(cutoff)
+        } catch { /* retention is best effort */ }
+      }
     } catch {
       this.dead = true
       this.warnOnce(`telemetry: could not open ${this.dbPath} — telemetry disabled`)

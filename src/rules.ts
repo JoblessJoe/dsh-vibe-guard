@@ -50,8 +50,19 @@ export interface Rule {
   sessionId: string
 }
 
-/** Whether a rule's text came from the user directly. Mirrors dsh Auto's rule. */
+  /** Whether a rule's text came from the user directly. Mirrors dsh Auto's rule. */
 export type SourceCheck = (sessionId: string, text: string) => boolean
+
+/**
+ * The project key a `scope: 'project'` rule is keyed on: the workspace root.
+ * Two sessions opened in the same checkout share it, so a project rule applies
+ * across them; different checkouts are different projects. (A git-root walk
+ * would be finer, but the workspace root is what the sandbox already treats as
+ * the unit of work — keep the two aligned.)
+ */
+export function projectKeyOf(cwd: string): string {
+  return cwd
+}
 
 export class RuleStore {
   private rules: Rule[] = []
@@ -117,9 +128,10 @@ export class RuleStore {
     appendFileSync(this.file, `${JSON.stringify(rule)}\n`)
   }
 
-  /** A confirmed deny rule matching a path or host. Permanent: nothing overrides it. */
-  denyMatch(scopeKey: string, path: string | null, host: string | null): Rule | undefined {
-    return this.live(scopeKey).find((r) => {
+  /** A confirmed deny rule matching a path or host. Permanent: nothing overrides it.
+   *  A `project`-scoped rule matches when `project` equals its scope key. */
+  denyMatch(scopeKey: string, path: string | null, host: string | null, project?: string): Rule | undefined {
+    return this.live(scopeKey, project).find((r) => {
       if (r.effect !== 'deny' && r.effect !== 'never-read') return false
       if (r.target === null) return false
       if (path !== null && (path === r.target || path.startsWith(r.target.endsWith('/') ? r.target : `${r.target}/`))) return true
@@ -132,20 +144,21 @@ export class RuleStore {
    * A confirmed allow rule for the exact action, never a glob. The action is the
    * command AST the user named ("git commit"), matched against the call's normalized
    * command part at a word boundary — so it covers `git commit -m x` but not
-   * `git commit-tree`.
+   * `git commit-tree`. A `project`-scoped rule matches when `project` equals its
+   * scope key.
    */
-  allowMatch(scopeKey: string, action: string, commandPart: string): Rule | undefined {
-    return this.live(scopeKey).find((r) => {
+  allowMatch(scopeKey: string, action: string, commandPart: string, project?: string): Rule | undefined {
+    return this.live(scopeKey, project).find((r) => {
       if (r.effect !== 'allow') return false
       if (r.action === action || r.action === commandPart) return true
       return commandPart.startsWith(`${r.action} `)
     })
   }
 
-  private live(scopeKey: string): Rule[] {
+  private live(scopeKey: string, project?: string): Rule[] {
     return this.rules.filter((r) => {
       if (!r.confirmed) return false
-      if (r.scopeKey !== scopeKey) return false
+      if (r.scopeKey !== scopeKey && !(r.scope === 'project' && project !== undefined && r.scopeKey === project)) return false
       return r.expiresAt === null || r.expiresAt >= Date.now()
     })
   }

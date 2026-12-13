@@ -54,7 +54,20 @@ export interface Rulesheet {
   environment: string[]
 }
 
-export type Reviewer = (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>
+/** Token usage of one reviewer call, reported through the onUsage callback. */
+export interface ReviewUsage {
+  input: number
+  output: number
+  total: number
+  cacheRead: number | null
+}
+
+/**
+ * The reviewer. `onUsage` reports the call's token usage as soon as it is known;
+ * usage travels through the callback (never a shared field) so two concurrent
+ * reviews cannot attribute each other's tokens.
+ */
+export type Reviewer = (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void) => Promise<Verdict>
 
 /** Verdicts and escalations expire; they are one-shot anyway. */
 const TTL_MS = 10 * 60 * 1000
@@ -202,10 +215,10 @@ export class Reflector {
     this.reviews.set(scope, (this.reviews.get(scope) ?? 0) + 1)
   }
 
-  async justify(input: ReviewInput, fp: string, signal?: AbortSignal): Promise<Verdict> {
+  async justify(input: ReviewInput, fp: string, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void): Promise<Verdict> {
     const withRules = { ...input, rulesheet: input.rulesheet ?? this.rulesheet }
     let v: Verdict
-    try { v = await this.review(withRules, signal); this.noteSuccess(input.scope) } catch { this.noteFailure(input.scope); v = 'ask' }
+    try { v = await this.review(withRules, signal, onUsage); this.noteSuccess(input.scope) } catch { this.noteFailure(input.scope); v = 'ask' }
     this.verdicts.set(this.key(input.scope, fp), { v, at: Date.now() })
     return v
   }
