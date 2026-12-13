@@ -33,7 +33,7 @@ import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
-import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdict, BUILTIN_RULES, type ReviewInput } from './reflect.ts'
+import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdictDetail, BUILTIN_RULES, type ReviewInput } from './reflect.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
 import { Telemetry, type TelemetryConfig } from './telemetry.ts'
@@ -249,7 +249,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
             total: u.totalTokens ?? u.inputTokens + u.outputTokens,
             cacheRead: u.cacheReadTokens ?? null })
       const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
-      return parseVerdict(text)
+      return parseVerdictDetail(text)
     } finally {
       clearTimeout(timer)
     }
@@ -391,7 +391,12 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
           reason: `agent claim (untrusted): ${String(args.reason ?? '(none)')}`,
           userMessages: core.userText?.recent(scope) ?? [],
         }, call.fingerprint, exec?.signal)
-        return { verdict, next: verdict === 'allow' ? 'Run the exact command again now; it passes once.' : 'The user must decide: run it again and the user will be asked.' }
+        const next = verdict === 'allow'
+          ? 'Run the exact command again now; it passes once.'
+          : core.currentTier(scope) === 'auto'
+            ? 'Blocked by the auto-approval classifier, not the user — do not retry or work around it; explain to the user instead.'
+            : 'Vibe Guard is off: run it again and the user will be asked.'
+        return { verdict, next }
       } finally { if (ownsExec) core.execByScope.delete(scope) }
     },
     // Body runs only after the USER approved (the gate always asks for this tool).
