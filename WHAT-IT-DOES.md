@@ -26,13 +26,15 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - **Catastrophic** (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…)
   never reach the auto-approval reviewer and never pass on retry: you are asked, every time.
 - **Secrets:** hard deny (`~/.ssh`, `~/.aws`, browser profiles…). `.env` may be used or piped, not displayed.
-  Lifted only by `vibe_guard_escalate` after you approve.
-- **Sandbox escalation:** a call with `sandbox_permissions=danger-full-access` is denied with "re-run without it" (the host
-  prompt would freeze unattended runs; Vibe Guard covers the risk itself). Not applied in strict posture.
+  Lifted only by `vibe_guard_escalate` after you approve. The deny tier holds even with the guard off.
+- **Sandbox escalation:** a call carrying `sandbox_permissions` is not auto-denied — it goes through the
+  normal policy path (the host prompt would freeze unattended runs; Vibe Guard covers the risk itself).
 
-## Dropdown tiers
-- `auto` = steer table. `ask` = strict table (ask at every boundary). `deny` = steer table + approval policy `never`.
+## Dropdown tiers (per session)
+- `auto` = steer table. `ask` = guard off (the host's rules decide; only the secrets tier and rule
+  writes keep their guard). The `deny` tier is gone — the route rejects it.
 - The dropdown moves the real knobs: `setApprovalPolicy` and `setSandboxMode('workspace-write')`.
+- Switching the tier in one session never changes another session's tier.
 
 ## Web research phrase (new)
 - If your **latest message** says things like "pls research in the web for X", plain `curl`/`wget` fetches
