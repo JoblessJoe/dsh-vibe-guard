@@ -21,13 +21,13 @@ const route = (path: string) => routes.find((r) => r.path.endsWith(path))!
 const post = (path: string, body: unknown) =>
   new Request(`http://x/api/dsh-vibe-guard/${path}`, { method: 'POST', body: JSON.stringify(body) })
 
-test('a tier change never lifts the secrets deny tier', async () => {
+test('a tier change keeps secrets reviewable (ask), never a hard deny', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   const r = buildRoutes(g)
   const res = await r.find((x) => x.path.endsWith('tier'))!.handle(post('tier', { tier: 'auto' }))
   const body = await res.json()
   assert.equal(body.mode, 'auto')
-  assert.equal(body.classes.secrets, 'deny', 'auto applies to every class EXCEPT the deny tier')
+  assert.equal(body.classes.secrets, 'ask', 'secrets stay reviewable at every tier')
   assert.equal(body.classes['read-only'], 'auto')
 })
 

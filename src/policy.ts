@@ -25,15 +25,15 @@ export type ClassTable = Record<EffectClass, Mode>
 /** The original posture: ask at every boundary, and never auto-allow what the parser cannot read. */
 export const STRICT_TABLE: ClassTable = {
   'read-only': 'auto', 'workspace-write': 'auto', exec: 'ask', 'outside-workspace': 'ask',
-  network: 'ask', destructive: 'ask', secrets: 'deny', 'rule-write': 'ask',
+  network: 'ask', destructive: 'ask', secrets: 'ask', 'rule-write': 'ask',
 }
 
-/** Vibe Guard off: the host's own sandbox/approval rules decide. The secrets tier,
- *  rule-write and the opaque-command floor keep their guard — the promise "never
- *  auto-allow what cannot be parsed" holds at every tier. */
+/** Vibe Guard off: the host's own sandbox/approval rules decide. Rule-write and the
+ *  opaque-command floor keep their guard — the promise "never auto-allow what cannot
+ *  be parsed" holds at every tier. Secrets are reviewable, not hard-blocked. */
 export const OFF_TABLE: ClassTable = {
   'read-only': 'auto', 'workspace-write': 'auto', exec: 'ask', 'outside-workspace': 'auto',
-  network: 'auto', destructive: 'auto', secrets: 'deny', 'rule-write': 'ask',
+  network: 'auto', destructive: 'auto', secrets: 'ask', 'rule-write': 'ask',
 }
 
 /** Default "steer" posture: work flows; only destructive and non-fetch network calls are stopped, and the model is asked to reflect first. */
@@ -44,7 +44,7 @@ export const DEFAULT_TABLE: ClassTable = {
   'outside-workspace': 'auto',
   network: 'auto',
   destructive: 'ask',
-  secrets: 'deny',
+  secrets: 'ask',
   // The rule tool can never be auto-allowed: a rule is written only by a
   // confirmed call. Policy.resolve refuses to auto-allow this class even if the
   // table is set to auto, so the requirement is enforced by the gate.
@@ -124,13 +124,13 @@ export class Policy {
    * permanent — nothing, including a later allow rule or a tier change, lifts it.
    */
   resolve(input: PolicyInput): Resolution {
-    // 1. Hard deny tier, never upgradable. This is the only class that blocks
-    //    outright: a secrets path is not something the agent can escalate into, so
-    //    the hint tells it to stop and ask the user rather than retry another way.
+    // 1. Secrets are NOT a hard block (BUG-54): a call that touches a secrets path
+    //    becomes an ask and is routed to the LLM reviewer, which judges whether this
+    //    exact read serves the user's task. A user deny rule (step 2) still wins.
     if (input.cls === 'secrets') {
-      const reason = `deny tier: ${input.command} touches a secrets path. This class cannot be overridden by an allow rule, a grant, or a hook.`
+      const reason = `ask: ${input.command} touches a secrets path. The LLM reviewer decides whether this read serves the user's task.`
       return {
-        mode: 'deny', reason, provenance: 'deny-tier', displayReason: { en: reason },
+        mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
         hint: SECRETS_HINT,
       }
     }

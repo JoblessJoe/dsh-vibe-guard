@@ -100,13 +100,15 @@ it('write outside the workspace is blocked without a prompt in the auto tier', a
   assert.match(h.core.audit.view('s1')[0].reason, /outside-workspace/)
 })
 
-it('secrets path is denied before the answerer is ever consulted', async () => {
+it('secrets path is reviewable, not a hard deny', async () => {
   const h = harness('allowed-once')
   const out = await h.run('bash', { command: 'cat /home/jo/.ssh/id_ed25519' })
   assert.equal(out.kind, 'post-result')
-  assert.match(textOf(out.result), /deny tier/)
-  assert.equal(h.core.audit.view('s1')[0].provenance, 'deny-tier')
-  assert.equal(h.core.ledger.size, 0, 'a deny-tier call never reaches the answerer')
+  // Secrets are no longer a hard deny: the call is an ask routed to the reviewer.
+  // With no reviewer configured it is blocked in the guard's voice (BUG-53).
+  assert.match(textOf(out.result), /Blocked by Vibe Guard/)
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
+  assert.equal(h.core.ledger.size, 0, 'a blocked call never creates a grant')
 })
 
 it('network domain is blocked without a prompt when no reviewer vouches for it', async () => {

@@ -185,18 +185,18 @@ test('the deny tier is gone: it is rejected by the route', async () => {
 })
 
 // --- tier semantics: two tiers, secrets never lifted -----------------------
-test('the ask tier (guard off) still keeps the secrets deny and rule-write ask', async () => {
+test('the ask tier (guard off) still keeps the secrets review and rule-write ask', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   // The `deny` tier is gone (the route rejects it); the tiers are auto and ask.
   // `ask` = Vibe Guard off: the host's own rules decide, except the two things
-  // that are never lifted — the secrets deny tier and rule-write.
+  // that are never lifted — the secrets review and rule-write.
   const view = g.applyTier('ask')
   assert.equal(view.mode, 'ask')
   assert.equal(view.classes['read-only'], 'auto', 'ls must still run')
-  assert.equal(view.classes.secrets, 'deny', 'the secrets deny tier is never lifted')
+  assert.equal(view.classes.secrets, 'ask', 'secrets stay reviewable even with the guard off')
   assert.equal(view.classes['rule-write'], 'ask', 'a rule is still written only by a confirmed call')
   const autoView = g.applyTier('auto')
-  assert.equal(autoView.classes.secrets, 'deny', 'the auto tier cannot lift the deny tier either')
+  assert.equal(autoView.classes.secrets, 'ask', 'secrets are reviewable at every tier')
 
   const gate = createGate(g)
   const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'ls -la' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
@@ -338,13 +338,13 @@ test('BUG-34: rm inside the workspace runs, rm outside it escalates', () => {
   assert.equal(r.mode, 'ask', 'the user can still approve this one call')
   assert.ok(String(r.hint).includes('escalate'), 'the hint names the escalation path')
 
-  // The secrets tier is the one thing that blocks outright, and it says so.
+  // Secrets are reviewable (ask), not a hard deny — the reviewer decides.
   const secrets = harness()
   const s = secrets.policy.resolve({
     cls: 'secrets', fingerprint: 'y', scope: 's1', host: null, tool: 'read', command: 'cat ~/.ssh/id_ed25519',
     path: '/home/jo/.ssh/id_ed25519',
   })
-  assert.equal(s.mode, 'deny', 'the deny tier is never an escalation')
+  assert.equal(s.mode, 'ask', 'secrets are reviewable, not hard-blocked')
   assert.ok(String(s.hint).includes('Do not retry another way'), 'the hint closes the workaround path')
 })
 test('BUG-31: an unparseable command cannot auto-pass on a harmless class', () => {
@@ -401,11 +401,11 @@ test('BUG-29: a symlinked path resolves to its target, so a symlink into ~/.ssh 
     assert.equal(realResolve(link), '/home/jo/.ssh/id_ed25519', 'the symlink is followed, not returned as-is')
     const h = harness()
     const call = classify('read', { file_path: link }, WORKSPACE, realResolve)
-    assert.equal(call.cls, 'secrets', 'a workspace symlink pointing at a secrets path is denied')
+    assert.equal(call.cls, 'secrets', 'a workspace symlink pointing at a secrets path is reviewable')
     assert.equal(h.policy.resolve({
       cls: call.cls, fingerprint: call.fingerprint, scope: 's1', host: null, tool: 'read',
       command: call.summary, capability: capabilityFor(call.cls, call.paths[0] ?? null),
-    }).mode, 'deny')
+    }).mode, 'ask')
   } finally {
     try { unlinkSync(link) } catch { /* nothing to clean */ }
     try { rmdirSync(dir) } catch { /* nothing to clean */ }

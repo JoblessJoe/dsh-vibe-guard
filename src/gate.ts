@@ -15,7 +15,7 @@
 import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
-import { CATASTROPHIC, ESCALATE_TOOL } from './reflect.ts'
+import { ESCALATE_TOOL } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { projectKeyOf } from './rules.ts'
@@ -36,7 +36,7 @@ export type GateDecision =
   | { kind: 'ask'; reason?: string; displayReason?: Record<string, string> }
 
 /** Classes that bounce once for reflection instead of asking at once. */
-const SOFT = new Set(['network', 'outside-workspace', 'destructive', 'exec'])
+const SOFT = new Set(['network', 'outside-workspace', 'destructive', 'exec', 'secrets'])
 
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
@@ -124,7 +124,7 @@ export function createGate(guard: VibeGuard) {
       return next()
     }
 
-    // A user-approved escalation lifts the secrets deny for THIS exact call, once.
+    // A user-approved escalation lifts a secrets call for THIS exact call, once.
     // A user-written deny / never-read rule is never lifted.
     if (guard.reflect !== null && call.cls === 'secrets'
       && guard.rules.denyMatch(scope, call.paths[0] ?? null, host, project) === undefined
@@ -158,7 +158,7 @@ export function createGate(guard: VibeGuard) {
     })
 
     // Guard off (ask tier): the host's own rules decide everything — EXCEPT the
-    // two things that are never lifted: the secrets deny tier and the rule-write
+    // two things that are never lifted: the secrets review and the rule-write
     // confirmation. (The gate used to stand down completely here, which also left
     // `cat ~/.ssh/id_rsa` to the host sandbox — and workspace-write does not block
     // reads outside the workspace.)
@@ -166,7 +166,7 @@ export function createGate(guard: VibeGuard) {
     let reason = resolution.reason
     if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && !isRule) {
       mode = 'auto'
-      reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets deny tier and rule writes keep their guard."
+      reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets review and rule writes keep their guard."
     }
 
     const decision = {
@@ -212,16 +212,15 @@ export function createGate(guard: VibeGuard) {
     // round trip. Permissive by default: it traces the user's task, checks this call
     // fits that scope, and allows unless it contradicts the user or is destructive
     // beyond recovery. `allow` runs this call once (audit provenance `reviewer`,
-    // never a ledger grant); anything else falls through to the ask below, which the
-    // answerer resolves as a BLOCK — the auto tier never prompts. Catastrophic calls
-    // skip the reviewer entirely: they are always blocked (the deterministic floor
-    // under the judge) and the agent must explain to the user.
+    // never a ledger grant); anything else falls through to the block below, which
+    // the auto tier resolves in the guard's voice. Catastrophic commands are NOT a
+    // hard block (BUG-54): they reach the reviewer too — only a user deny rule and
+    // rule-writes stay unreviewable.
     const commandText = isCommand ? String(args.command ?? '') : call.summary
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
       && guard.autoReview.classes.has(call.cls)
       && guard.reflect.autoReviewAllowed(scope)
-      && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined
-      && !CATASTROPHIC.test(commandText)) {
+      && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
       // Ownership-based: a parallel call in the same session must not have the
       // in-flight exec replaced under this review (and the delete must not drop
       // the other call's entry).
@@ -333,9 +332,9 @@ export function createAnswerer(guard: VibeGuard) {
   /** Classes the deterministic layer already judged safe: their sandbox escalation
    *  is a formality, no reviewer round trip needed. */
   const BENIGN = new Set(['read-only', 'workspace-write'])
-  /** Classes the reviewer may never decide: the secrets deny tier and rule writes
-   *  exist precisely so no automated judge can wave them through. */
-  const NEVER_REVIEWABLE = new Set(['secrets', 'rule-write'])
+  /** Classes the reviewer may never decide: rule writes exist precisely so no
+   *  automated judge can wave them through. Secrets ARE reviewable (BUG-54). */
+  const NEVER_REVIEWABLE = new Set(['rule-write'])
 
   /**
    * Whether one of the user's messages names `needle` WITHOUT negating it.
@@ -482,9 +481,10 @@ export function createAnswerer(guard: VibeGuard) {
       if (named) return 'allowed-once'
     }
 
-    // The deterministic floor: catastrophic commands and the never-reviewable
-    // classes are blocked without consulting the reviewer, ever.
-    if (CATASTROPHIC.test(command)) return 'rejected'
+    // The deterministic floor (BUG-54): only the never-reviewable classes are
+    // blocked without consulting the reviewer. Catastrophic commands are NOT a
+    // hard block any more — they go to the LLM, which judges them like everything
+    // else. A user deny rule (checked above) still wins.
     if (cmdInfo !== undefined && NEVER_REVIEWABLE.has(cmdInfo.cls)) return 'rejected'
     // The deterministic layer already judged this call safe (e.g. a read-only
     // command whose sandbox escalation is a formality): let it through.

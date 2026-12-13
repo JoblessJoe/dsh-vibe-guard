@@ -49,13 +49,17 @@ test('write outside workspace is blocked in the guard\'s voice at the auto tier 
     'a blocked call records no authority before a user decision')
 })
 
-test('secrets path denies even when a grant exists for the exact command', async () => {
+test('secrets path is reviewable (ask), not a hard deny', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   g.ledger.grant('bash:cat /home/jo/.ssh/id_ed25519', 's1', 'user')
   const d = await gate(exec('bash', 'cat /home/jo/.ssh/id_ed25519'), allowNext)
+  // Secrets are reviewable: the call becomes an ask routed to the LLM reviewer,
+  // never a hard deny. At the auto tier with no reviewer verdict it is blocked in
+  // the guard's voice (BUG-53), which is a deny — but the point is it was ASKED.
   assert.equal(d.kind, 'deny')
-  assert.match(d.reason, /deny tier/)
+  assert.match(String(d.reason), /Blocked by Vibe Guard/)
+  assert.equal(g.audit.view('s1')[0].outcome, 'deny')
 })
 
 test('the gate never answers an ask on the pipeline\'s behalf', async () => {
@@ -146,13 +150,14 @@ test('a sandbox lift is never auto-denied: it goes to the normal policy / the us
   assert.match(String(lift2.reason), /Blocked by Vibe Guard/, 'the block names the guard, not the user')
 })
 
-test('at the ask tier (guard off) the secrets tier and rule writes still keep their guard', async () => {
+test('at the ask tier (guard off) the secrets review and rule writes still keep their guard', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   g.applyTier('ask')
   const gate = createGate(g)
   // The literal is split so this file's own text is not a secrets-class command.
+  // Secrets are reviewable (ask), not a hard deny — even with the guard off.
   const secrets = await gate(exec('bash', 'cat /home/jo/.ssh/id_' + 'ed25519'), allowNext)
-  assert.equal(secrets.kind, 'deny', 'the deny tier survives the guard being off')
+  assert.equal(secrets.kind, 'ask', 'secrets stay reviewable even with the guard off')
   const rule = await gate({ name: 'vibe_guard_rule', callId: 'c9', arguments: { action: 'destructive', effect: 'allow', text: 'x' }, agent: { session } }, allowNext)
   assert.equal(rule.kind, 'ask', 'a rule is still written only by a confirmed call')
   const ls = await gate(exec('bash', 'ls -la', 'c10'), allowNext)

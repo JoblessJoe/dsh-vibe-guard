@@ -92,14 +92,14 @@ test('reviewer ask blocks the call — the auto tier never prompts', async () =>
   assert.equal(h.core.audit.view('s1')[0].provenance, 'reviewer')
 })
 
-test('catastrophic calls never reach the reviewer: they are blocked outright', async () => {
+test('catastrophic calls reach the reviewer too (no hard floor)', async () => {
   let calls = 0
-  const h = harness(async () => { calls++; return 'allow' })
+  const h = harness(async () => { calls++; return 'ask' })
   const out = await h.run('bash', { command: 'rm -rf /' })
-  assert.equal(calls, 0, 'the catastrophic floor sits BELOW the judge')
-  assert.equal(out.kind, 'post-result', 'blocked outright — the catastrophic floor needs no review')
+  assert.equal(calls, 1, 'the reviewer is consulted even for a catastrophic command')
+  assert.equal(out.kind, 'post-result', 'the reviewer refused, so the call is blocked')
   assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
-  assert.equal(h.core.audit.view('s1')[0].provenance, 'class-default', 'no reviewer was consulted')
+  assert.equal(h.core.audit.view('s1')[0].provenance, 'reviewer', 'the reviewer decided, not a deterministic floor')
 })
 
 test('a non-catastrophic destructive call IS reviewable', async () => {

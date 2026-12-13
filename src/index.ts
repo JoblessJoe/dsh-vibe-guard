@@ -8,7 +8,8 @@
  * `workspace-write` + `ask` — and adds four things dsh does not have:
  *
  *   1. a command classifier as a `tools/pre-execute` listener (the vibe-check stage),
- *   2. a hard secrets deny tier that no allow rule or hook can override,
+ *   2. a secrets review that the LLM decides (no hard deny tier; a user deny rule
+ *      still wins),
  *   3. default-deny network gating with a per-session domain allowlist,
  *   4. per-tool capability declarations with per-session grants,
  *   plus an append-only, agent-unwritable trust ledger where "always allow" is
@@ -201,7 +202,9 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     // `exec` is reviewed too: with the opaque-command floor, an unparseable call
     // (a `-c` payload, a variable) is an ask, and the reviewer is what lets a
     // routine one through without a prompt — more reviewer calls, fewer interruptions.
-    classes: new Set(autoReviewCfg.classes ?? ['network', 'outside-workspace', 'destructive', 'exec']),
+    // `secrets` is reviewed too (BUG-54): a secrets-path call is an ask, not a hard
+    // block, and the reviewer judges whether the read serves the user's task.
+    classes: new Set(autoReviewCfg.classes ?? ['network', 'outside-workspace', 'destructive', 'exec', 'secrets']),
   }
   const reviewProvider = autoReviewCfg.provider
   const reviewModel = autoReviewCfg.model

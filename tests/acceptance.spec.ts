@@ -73,26 +73,20 @@ test('2. write outside the workspace asks', () => {
   assert.equal(redirect.resolution.mode, 'ask')
 })
 
-// --- 3. secrets path denied even with an allow rule ---------------------
-test('3. secrets path is denied even when an allow rule exists', () => {
+// --- 3. secrets path is reviewable, not a hard deny ---------------------
+test('3. secrets path is reviewable (ask), not a hard deny', () => {
   const h = harness()
   const target = '/home/jo/.ssh/id_ed25519'
   const call = classify('bash', { command: `cat ${target}` }, WORKSPACE, resolvePath)
   assert.equal(call.cls, 'secrets')
 
-  // Grant the exact fingerprint anyway — the deny tier must still win.
-  h.ledger.grant(call.fingerprint, 's1', 'user')
+  // A secrets call is an ask (routed to the LLM reviewer), never a hard deny.
   const resolution = h.policy.resolve({
     cls: call.cls, fingerprint: call.fingerprint, scope: 's1',
     host: null, tool: 'bash', command: call.summary,
   })
-  assert.equal(resolution.mode, 'deny')
-  assert.match(resolution.reason, /cannot be overridden/)
-
-  // And a table override to auto cannot lift it either.
-  const loose = harness({ ...STRICT_TABLE, secrets: 'auto' })
-  const r2 = loose.policy.resolve({ cls: 'secrets', fingerprint: call.fingerprint, scope: 's1', host: null, tool: 'bash', command: call.summary })
-  assert.equal(r2.mode, 'deny', 'deny tier is never upgradable, not even by the mode table')
+  assert.equal(resolution.mode, 'ask', 'secrets are reviewable, not hard-blocked')
+  assert.match(resolution.reason, /secrets path/)
 
   // A secrets filename is secrets wherever it lives, including relative to the
   // workspace — `cat .env` must not read-only-pass.

@@ -485,8 +485,9 @@ function stricter(a: EffectClass, b: EffectClass): EffectClass {
 }
 
 /**
- * Secrets deny tier. Evaluated before any allow rule, ledger entry, or hook.
- * Never upgradable.
+ * Secrets class. A call that touches a secrets path is classified `secrets` and
+ * routed to the LLM reviewer (it is an ask, not a hard deny — BUG-54). A user deny
+ * rule still wins.
  *
  * Prefixes are anchored at the home root: `path.includes('/.claude')` denied
  * every project's `.claude/rules/` file and the memory index, which is not a
@@ -517,7 +518,7 @@ export function matchesSecretName(base: string, loose = true): boolean {
   return SECRET_PATTERNS.some((re) => re.test(base)) || (loose && LOOSE_SECRET.some((re) => re.test(base)))
 }
 
-/** Whether a resolved absolute path belongs to the secrets deny tier. */
+/** Whether a resolved absolute path is a secrets path (classified `secrets`, routed to the reviewer). */
 export function isSecretPath(path: string, home = process.env.HOME ?? '', loose = true): boolean {
   if (path.endsWith('.pub')) return false // an SSH/GPG public key is meant to be shared; only the private half is a secret
   for (const prefix of SECRET_PREFIXES) {
