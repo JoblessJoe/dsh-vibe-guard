@@ -44,16 +44,18 @@ test('soft block: reviewer ask blocks the call in the guard voice', async () => 
   assert.equal((await run('bash', { command: cmd })).kind, 'deny')
 })
 
-test('a reviewer allow can never lift the secrets deny', async () => {
+test('a reviewer allow lifts a secrets call (secrets are reviewable)', async () => {
   const { g, run } = setup('allow')
   const cmd = 'cat ~/.ssh/id_ed25519'
   await g.reflect!.justify({ scope: 's1', command: cmd, cls: 'secrets', reason: 'x', userMessages: [] }, fpOf(cmd))
-  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
+  // Secrets are no longer a hard deny: a reviewer allow lets the call through once.
+  assert.equal((await run('bash', { command: cmd })).kind, 'allow')
 })
 
-test('escalate: always asks the user; only the user approval lifts a secrets deny, once', async () => {
+test('escalate: always asks the user; a user approval lifts a secrets call, once', async () => {
   const { g, run } = setup()
   const cmd = 'cat ~/.ssh/config'
+  // No reviewer verdict yet: the secrets call is blocked in the guard's voice.
   assert.equal((await run('bash', { command: cmd })).kind, 'deny')
   const esc = call(ESCALATE_TOOL, { command: cmd, reason: 'user asked me to check ssh config' })
   assert.equal((await createGate(g)(esc as any, async () => ({ kind: 'allow' }) as any)).kind, 'ask')

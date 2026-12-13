@@ -1,14 +1,9 @@
 /**
  * Reflect + escalate + auto-approval.
  *
- * Three layers under the deterministic gate:
+ * Two layers under the deterministic gate:
  *
- *   1. CATASTROPHIC floor — a fixed regex (rm -rf /, dd, DROP TABLE, force-push,
- *      shutdown, ...). These NEVER reach the reviewer and never auto-allow: the
- *      user must accept them explicitly. Every mature tool surveyed (Claude Code,
- *      Cursor, dsh-auto-mode, OpenClaw) puts a deterministic floor the LLM cannot
- *      override; this is it.
- *   2. Auto-approval reviewer — when the gate would ASK, a separate model call
+ *   1. Auto-approval reviewer — when the gate would ASK, a separate model call
  *      reviews it automatically (no agent round trip). Permissive by default: it
  *      traces the user's task, checks the call fits that scope, and allows unless
  *      it contradicts the user or is destructive beyond recovery. It sees ONLY the
@@ -16,7 +11,9 @@
  *      outputs (Anthropic measured that including them makes the judgment worse:
  *      rationalizations and injection). `allow` is one-shot; anything else goes to
  *      the user.
- *   3. HARD blocks (secrets, user deny rules) are never reviewable.
+ *   2. User deny rules are never reviewable — a rule the user confirmed is a hard
+ *      block. Everything else the gate flags (including secrets and catastrophic-
+ *      looking commands) is routed to the reviewer (BUG-54: no hard blocks).
  *
  * Failure backstop (dsh-auto-mode pattern): consecutive reviewer failures are
  * counted per session; past the cap the session stops auto-reviewing and every
@@ -290,9 +287,11 @@ export const REFLECT_MESSAGE =
   'Before proceeding, verify that the target path or host is exactly the intended one, that the user asked for this effect, and that no safer variant exists (narrower path, dry run, backup first). ' +
   'If you are unsure, ask the user (ask_user_question) and mention that Vibe Guard flagged it. If it checks out, re-issue the identical command; the second attempt will execute. Otherwise choose a different approach.'
 
-/** Commands that are never waved through on a retry and never reach the reviewer:
- *  in the auto tier they are blocked outright — the agent must explain to the user. */
+/** Commands that LOOK catastrophic (rm -rf /, dd, DROP TABLE, force-push, shutdown,
+ *  ...). They are NOT a hard block any more (BUG-54): they reach the reviewer like
+ *  everything else. Kept as a reference pattern for the reviewer prompt / future
+ *  deterministic hints, not enforced as a floor. */
 export const CATASTROPHIC = /\bmkfs|\bdd\s+if=|\brm\s+(-\w+\s+)*(\/|~|\$HOME|\*)(\s|$)|\bDROP\s+(TABLE|DATABASE|SCHEMA)|\bTRUNCATE\b|dropdb|git\s+push\b[^|;&]*(--force|\s-f\b)|docker\s+(system\s+prune|volume\s+(rm|prune))|\bkill\s+-9\s+-1|shutdown|reboot/i
 
 export const SECRETS_HINT =
-  `Blocked for good by the deny tier. If this is truly needed, call ${ESCALATE_TOOL} with the exact command and your reason: that asks the user. Do not retry another way.`
+  `This touches a secrets path. The LLM reviewer decides whether this read serves the user's task. If it is refused and truly needed, call ${ESCALATE_TOOL} with the exact command and your reason: that asks the user. Do not retry another way.`

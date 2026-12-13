@@ -34,7 +34,7 @@ export function statusScope(args: Record<string, unknown>, exec?: { agent?: { se
 export interface VibeGuardView {
   mode: 'auto' | 'ask' | 'deny'
   classes: Record<string, 'auto' | 'ask' | 'deny'>
-  /** The secrets deny tier as paths, not as the word "secrets". */
+  /** The secrets paths (classified `secrets`, routed to the reviewer), not the word "secrets". */
   denyList: string[]
   networkAllowlist: Array<{ domain: string; grantedAt: number; source: 'user' | 'approval' }>
   grants: Array<{ fingerprint: string; scope: string; expiresAt: number | null; source: 'user' | 'approval' }>
@@ -153,8 +153,8 @@ export class VibeGuard {
     return {
       mode: this.currentTier(session),
       classes: this.policy.table,
-      // Secrets prefixes plus the user's confirmed deny / never-read targets: the
-      // deny tier is what a rule can add to, never what it can lift.
+      // Secrets prefixes plus the user's confirmed deny / never-read targets: a
+      // deny rule is what a rule can add to, never what it can lift.
       denyList: [...SECRET_PREFIXES, ...rules.filter((r) => r.confirmed && r.effect !== 'allow' && r.target !== null).map((r) => r.target as string)],
       networkAllowlist: this.network.view(session),
       grants: scope.grants,
@@ -180,8 +180,8 @@ export class VibeGuard {
   /**
    * Apply a tier. Without a session id it becomes the DEFAULT for sessions
    * without their own entry (and clears per-session overrides — the restart
-   * path); with one, it moves only that session. The secrets deny tier and the
-   * rule-write confirmation are never lifted by a tier change.
+   * path); with one, it moves only that session. Secrets stay reviewable (ask)
+   * and rule-write stays a confirmed call at every tier.
    */
   applyTier(tier: 'auto' | 'ask', sessionId?: string): VibeGuardView {
     if (sessionId === undefined) {
