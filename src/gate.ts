@@ -182,13 +182,16 @@ export function createGate(guard: VibeGuard) {
       provenance: resolution.provenance,
       latencyMs: performance.now() - t0,
     }
-    guard.audit.record(decision)
-
+    // The audit row is recorded ONCE per call, at the terminal point, with the
+    // FINAL outcome (policy deny/auto, reviewer allow, auto-tier conversion deny,
+    // or a genuine ask). Recording here would double-count every call that the
+    // reviewer or the auto-tier conversion later re-decides.
     if (mode === 'deny') {
+      guard.audit.record(decision)
       // The hint is what the agent sees: escalate to the user, do not work around it.
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
-    if (mode === 'auto') return next()
+    if (mode === 'auto') { guard.audit.record(decision); return next() }
 
     // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
     // Peek, don't consume: an `ask` verdict must survive for the dedupe check below
@@ -201,6 +204,8 @@ export function createGate(guard: VibeGuard) {
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
         return next()
       }
+      // A stored `ask` verdict falls through to the single auto-tier conversion
+      // below, which blocks it in the classifier's voice (BUG-53).
     }
 
     // Auto-approval: consult the reviewer model HERE, at block time — no agent tool
@@ -251,6 +256,26 @@ export function createGate(guard: VibeGuard) {
       }
     }
 
+    // At the auto tier the guard never hands a decision to a user who cannot see
+    // it: every call that would ask is blocked HERE, in the guard's own voice, so
+    // the agent is never told "the user rejected" when the user never saw anything
+    // (BUG-53). This covers the reviewer's `ask` verdict, the deterministic policy
+    // (catastrophic floor, opaque commands, out-of-scope classes, review disabled),
+    // and any stored verdict. Rule confirmations are exempt — those genuinely reach
+    // the user — and explicit escalations already returned above. The reason names
+    // the decider and, when the reviewer gave one, quotes its sentence.
+    if (guard.currentTier(scope) === 'auto' && !isRule) {
+      const reviewed = guard.reflect !== null && guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
+      const why = reviewed && guard.reflect !== null ? guard.reflect.peekReason(scope, call.fingerprint) : null
+      const head = reviewed
+        ? (why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it')
+        : `the deterministic policy refused it (${reason})`
+      guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
+        reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
+      return { kind: 'deny', reason:
+        `Blocked by Vibe Guard (${reviewed ? 'auto-approval classifier' : 'deterministic policy'}), NOT by the user — they never saw this call. ${head}. Do not retry or work around it; explain to the user and ask how to proceed.` }
+    }
+
     // ask. Record the capability the call NEEDS as a pending request — not a
     // grant. A grant exists only after a user-sourced decision; recording one at
     // ask time would let the gate answer on the pipeline's behalf. The pending
@@ -288,6 +313,7 @@ export function createGate(guard: VibeGuard) {
       }
     }
 
+    guard.audit.record(decision)
     return { kind: 'ask', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(), displayReason: resolution.displayReason }
   }
 }

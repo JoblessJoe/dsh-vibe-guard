@@ -26,18 +26,22 @@ function setup(verdict: 'allow' | 'ask' = 'allow') {
 test('soft block: no bounce; reviewer allow lets exactly one retry through', async () => {
   const { g, run } = setup('allow')
   const cmd = 'mkfs.ext4 /dev/sdb1'
-  assert.equal((await run('bash', { command: cmd })).kind, 'ask', 'no bounce: straight to the user')
+  // No reviewer verdict yet: the first call is blocked in the guard's voice (the
+  // auto tier never prompts), then the reviewer allow lets exactly one retry through.
+  assert.equal((await run('bash', { command: cmd })).kind, 'deny', 'no bounce: blocked in the guard voice')
   assert.equal(await g.reflect!.justify({ scope: 's1', command: cmd, cls: 'destructive', reason: 'user asked', userMessages: [] }, fpOf(cmd)), 'allow')
   assert.equal((await run('bash', { command: cmd })).kind, 'allow')
-  assert.equal((await run('bash', { command: cmd })).kind, 'ask', 'one-shot: the next retry asks the user')
+  assert.equal((await run('bash', { command: cmd })).kind, 'deny', 'one-shot: the next retry is blocked again')
 })
 
-test('soft block: reviewer ask sends the call to the user', async () => {
+test('soft block: reviewer ask blocks the call in the guard voice', async () => {
   const { g, run } = setup('ask')
   const cmd = 'mkfs.ext4 /dev/sdb2'
   await g.reflect!.justify({ scope: 's1', command: cmd, cls: 'destructive', reason: 'x', userMessages: [] }, fpOf(cmd))
-  assert.equal((await run('bash', { command: cmd })).kind, 'ask')
-  assert.equal((await run('bash', { command: cmd })).kind, 'ask')
+  // The reviewer refused: the auto tier never prompts, so the call is blocked in the
+  // guard's voice and the stored `ask` verdict is reused on retry (no second review).
+  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
+  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
 })
 
 test('a reviewer allow can never lift the secrets deny', async () => {
@@ -76,8 +80,8 @@ test('parseVerdict fails to ask', () => {
   assert.equal(parseVerdict('{"decision":"maybe"}'), 'ask')
 })
 
-test('a soft block goes straight to the user, with no bounce', async () => {
+test('a soft block is blocked in the guard voice, with no bounce', async () => {
   const { run } = setup('ask')
   const cmd = 'cp a.txt /tmp/elsewhere/c.txt && git reset --hard'
-  assert.equal((await run('bash', { command: cmd })).kind, 'ask')
+  assert.equal((await run('bash', { command: cmd })).kind, 'deny')
 })

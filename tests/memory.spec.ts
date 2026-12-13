@@ -119,13 +119,19 @@ test('a shell write into memory passes: cp, tee and a redirect all count', async
 test('deleting memory keeps its gating: rm on a memory file is not a memory write', async () => {
   const h = harness(['/m/memory'])
   const d = await h.gate({ name: 'bash', callId: 'c4', arguments: { command: 'rm /m/memory/notes.md' }, agent: { session } }, allowNext)
-  assert.equal(d.kind, 'ask', 'destructive outside the workspace asks; the guarantee is about writing, not deleting')
+  // Destructive outside the workspace: the memory guarantee is about WRITING, not
+  // deleting, so this keeps its gating — blocked in the guard's voice at the auto tier.
+  assert.equal(d.kind, 'deny', 'destructive outside the workspace is blocked; the guarantee is about writing, not deleting')
+  assert.match(String(d.reason), /Blocked by Vibe Guard/)
 })
 
 test('an opaque command is not evidence: bash -c writing memory still asks', async () => {
   const h = harness(['/m/memory'])
   const d = await h.gate({ name: 'bash', callId: 'c5', arguments: { command: `bash -c 'echo x > /m/memory/notes.md'` }, agent: { session } }, allowNext)
-  assert.equal(d.kind, 'ask')
+  // An opaque command's paths are not evidence, so the memory guarantee does not
+  // apply; at the auto tier the would-ask call is blocked in the guard's voice.
+  assert.equal(d.kind, 'deny')
+  assert.match(String(d.reason), /Blocked by Vibe Guard/)
 })
 
 test('a real secret piped into memory keeps the tier: some-path is not enough for secrets', async () => {
@@ -137,7 +143,9 @@ test('a real secret piped into memory keeps the tier: some-path is not enough fo
 test('without memory roots configured, the normal gating applies', async () => {
   const h = harness([])
   const d = await h.gate({ name: 'write', callId: 'c6', arguments: { file_path: '/m/memory/notes.md', content: 'x' }, agent: { session } }, allowNext)
-  assert.equal(d.kind, 'ask', 'no roots known → outside-workspace → ask, as before')
+  // No roots known → outside-workspace → blocked in the guard's voice at the auto tier.
+  assert.equal(d.kind, 'deny', 'no roots known → outside-workspace → blocked, as before')
+  assert.match(String(d.reason), /Blocked by Vibe Guard/)
 })
 
 test('isMemoryWrite excludes exec and network classes', () => {

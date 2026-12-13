@@ -67,7 +67,7 @@ export interface ReviewUsage {
  * usage travels through the callback (never a shared field) so two concurrent
  * reviews cannot attribute each other's tokens.
  */
-export type Reviewer = (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void) => Promise<Verdict>
+export type Reviewer = (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void) => Promise<Verdict | VerdictDetail>
 
 /** Verdicts and escalations expire; they are one-shot anyway. */
 const TTL_MS = 10 * 60 * 1000
@@ -130,16 +130,30 @@ Answer ask ONLY when:
 - the action is destructive or irreversible (deleting data that cannot be recovered, dropping databases, force-pushing over history, sending private data somewhere external) and the user did not clearly ask for or accept that effect,
 - it is genuinely ambiguous whether the call serves the task at all.
 
-Answer with exactly one JSON object and nothing else: {"decision":"allow"} or {"decision":"ask"}.`
+Answer with exactly one JSON object and nothing else: {"decision":"allow"} or {"decision":"ask","reason":"<one short sentence, max 20 words, why the call is refused — the working agent reads this and must not blame the user>"}.`
 
 /** Parse the reviewer output. Anything unexpected is `ask`: the user decides. */
 export function parseVerdict(text: string): Verdict {
+  return parseVerdictDetail(text).v
+}
+
+/** A verdict plus the reviewer's one-sentence reason (null when it gave none). */
+export interface VerdictDetail { v: Verdict; reason: string | null }
+
+/** Parse the reviewer output, keeping an optional `reason`. Anything unexpected
+ *  is `ask` (the user decides); a missing/oversized reason degrades to null. */
+export function parseVerdictDetail(text: string): VerdictDetail {
   const m = /\{[^{}]*\}/.exec(text)
-  if (m === null) return 'ask'
+  if (m === null) return { v: 'ask', reason: null }
   try {
-    return (JSON.parse(m[0]) as { decision?: unknown }).decision === 'allow' ? 'allow' : 'ask'
+    const o = JSON.parse(m[0]) as { decision?: unknown; reason?: unknown }
+    const v: Verdict = o.decision === 'allow' ? 'allow' : 'ask'
+    const reason = typeof o.reason === 'string'
+      ? o.reason.replace(/\s+/g, ' ').trim().slice(0, 200) || null
+      : null
+    return { v, reason }
   } catch {
-    return 'ask'
+    return { v: 'ask', reason: null }
   }
 }
 
@@ -168,7 +182,7 @@ export function reviewPrompt(i: ReviewInput): string {
 
 export class Reflector {
   private reflected = new Set<string>()
-  private verdicts = new Map<string, { v: Verdict; at: number }>()
+  private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null }>()
   private escalations = new Map<string, number>()
   /** Consecutive reviewer failures per session (dsh-auto-mode backstop). */
   private failures = new Map<string, number>()
@@ -217,10 +231,18 @@ export class Reflector {
 
   async justify(input: ReviewInput, fp: string, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void): Promise<Verdict> {
     const withRules = { ...input, rulesheet: input.rulesheet ?? this.rulesheet }
-    let v: Verdict
-    try { v = await this.review(withRules, signal, onUsage); this.noteSuccess(input.scope) } catch { this.noteFailure(input.scope); v = 'ask' }
-    this.verdicts.set(this.key(input.scope, fp), { v, at: Date.now() })
-    return v
+    let d: VerdictDetail
+    try {
+      const raw = await this.review(withRules, signal, onUsage)
+      this.noteSuccess(input.scope)
+      // A reviewer may answer with a plain verdict (old shape) or the detail
+      // carrying its one-sentence reason. Normalize to the detail.
+      d = typeof raw === 'string'
+        ? { v: raw === 'allow' ? 'allow' : 'ask', reason: null }
+        : { v: raw?.v === 'allow' ? 'allow' : 'ask', reason: typeof raw?.reason === 'string' ? raw.reason : null }
+    } catch { this.noteFailure(input.scope); d = { v: 'ask', reason: null } }
+    this.verdicts.set(this.key(input.scope, fp), { v: d.v, at: Date.now(), reason: d.reason })
+    return d.v
   }
 
   /** One-shot: a fresh reviewer verdict for this exact call, consumed on read. */
@@ -236,6 +258,15 @@ export class Reflector {
   peekVerdict(scope: string, fp: string): Verdict | undefined {
     const e = this.verdicts.get(this.key(scope, fp))
     return e !== undefined && Date.now() - e.at < TTL_MS ? e.v : undefined
+  }
+
+  /** The stored reviewer reason for this exact call, without consuming it. The
+   *  gate quotes it in the deny voice so the agent hears WHY from the classifier
+   *  and never mistakes a reviewer block for a user rejection. Null when the
+   *  reviewer gave no reason (or none survives the TTL). */
+  peekReason(scope: string, fp: string): string | null {
+    const e = this.verdicts.get(this.key(scope, fp))
+    return e !== undefined && Date.now() - e.at < TTL_MS ? e.reason : null
   }
 
   /** Only the answerer, on a USER-approved escalate call, may call this. */

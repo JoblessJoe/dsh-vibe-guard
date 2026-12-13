@@ -201,8 +201,11 @@ test('the ask tier (guard off) still keeps the secrets deny and rule-write ask',
   const gate = createGate(g)
   const d = await gate({ name: 'bash', callId: 'c1', arguments: { command: 'ls -la' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
   assert.equal(d.kind, 'allow')
+  // We switched back to `auto` above, so a would-ask call is blocked in the guard's
+  // own voice (BUG-53), not sent to an answerer the auto tier never consults.
   const d2 = await gate({ name: 'bash', callId: 'c2', arguments: { command: 'rm -rf ../data' }, agent: { session: { id: 's1', header: { cwd: WORKSPACE } } } }, async () => ({ kind: 'allow' }))
-  assert.equal(d2.kind, 'ask', 'destructive outside the workspace still asks; the approval policy resolves it')
+  assert.equal(d2.kind, 'deny', 'the auto tier never prompts; destructive outside the workspace is blocked in the guard voice')
+  assert.match(String(d2.reason), /Blocked by Vibe Guard/, 'the decider is named, not the user')
 })
 
 // --- BUG-2: the tier route moves the two real knobs ------------------------

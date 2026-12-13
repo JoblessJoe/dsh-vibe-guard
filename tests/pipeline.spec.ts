@@ -92,8 +92,11 @@ it('write outside the workspace is blocked without a prompt in the auto tier', a
   const out = await h.run('write', { file_path: '/home/jo/other/x.ts' })
   assert.equal(out.kind, 'post-result')
   assert.equal(out.result.isError, true)
-  assert.match(textOf(out.result), /rejected/, 'no prompt exists in the auto tier: blocked outright')
-  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask', 'the gate asked; the answerer resolved it as a block')
+  // The guard blocks it in its own voice (BUG-53): the text names the decider and
+  // says the user never saw the call — no "the user rejected".
+  assert.match(textOf(out.result), /Blocked by Vibe Guard/, 'no prompt exists in the auto tier: blocked outright')
+  assert.match(textOf(out.result), /NOT by the user/)
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
   assert.match(h.core.audit.view('s1')[0].reason, /outside-workspace/)
 })
 
@@ -110,14 +113,14 @@ it('network domain is blocked without a prompt when no reviewer vouches for it',
   const h = harness('allowed-once')
   const first = await h.run('bash', { command: 'curl https://api.example.com/x' }, 'c1')
   assert.equal(first.kind, 'post-result', 'no reviewer configured → blocked outright, no prompt')
-  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask', 'the first use was an ask')
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny', 'the first use is blocked in the guard voice')
   assert.equal(h.core.network.allowed('s1', 'api.example.com'), false, 'a blocked domain is never recorded')
 
   const second = await h.run('bash', { command: 'curl https://api.example.com/y' }, 'c2')
   assert.equal(second.kind, 'post-result')
 
   const third = await h.run('bash', { command: 'curl https://evil.example.net/z' }, 'c3')
-  assert.equal(h.core.audit.view('s1')[2].outcome, 'ask', 'a different domain is still default-deny')
+  assert.equal(h.core.audit.view('s1')[2].outcome, 'deny', 'a different domain is still default-deny')
 })
 
 it('"always allow" covers the exact parsed command only', async () => {
@@ -133,7 +136,7 @@ it('"always allow" covers the exact parsed command only', async () => {
   // A different parsed command is a different fingerprint. Use a target outside the
   // workspace, because destructive inside it is auto by the sandbox rule, not by a grant.
   await h.run('bash', { command: 'rm -rf ../other' }, 'c3')
-  assert.equal(h.core.audit.view('s1')[2].outcome, 'ask', 'a different parsed command still asks')
+  assert.equal(h.core.audit.view('s1')[2].outcome, 'deny', 'a different parsed command is still blocked')
 })
 
 it('a single reviewer approval does not create a persistent grant', async () => {

@@ -79,12 +79,17 @@ test('reviewer allow waves a blocked call through without prompting', async () =
 })
 
 test('reviewer ask blocks the call — the auto tier never prompts', async () => {
-  const h = harness(ask)
+  const h = harness(async () => ({ v: 'ask', reason: 'it deletes files outside the workspace' }))
   const out = await h.run('write', { file_path: '/home/jo/other/x.ts' })
   assert.equal(out.kind, 'post-result')
   assert.equal(out.result.isError, true)
-  assert.match(textOf(out.result), /rejected/, 'blocked outright: no prompt exists in the auto tier')
-  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask')
+  // The block names the decider (the classifier, NOT the user) and quotes the
+  // reviewer's one-sentence reason (BUG-53).
+  assert.match(textOf(out.result), /Blocked by Vibe Guard/, 'blocked outright: no prompt exists in the auto tier')
+  assert.match(textOf(out.result), /NOT by the user/, 'the agent is told the user never saw this call')
+  assert.match(textOf(out.result), /deletes files outside the workspace/, 'the reviewer reason is quoted')
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
+  assert.equal(h.core.audit.view('s1')[0].provenance, 'reviewer')
 })
 
 test('catastrophic calls never reach the reviewer: they are blocked outright', async () => {
@@ -93,7 +98,8 @@ test('catastrophic calls never reach the reviewer: they are blocked outright', a
   const out = await h.run('bash', { command: 'rm -rf /' })
   assert.equal(calls, 0, 'the catastrophic floor sits BELOW the judge')
   assert.equal(out.kind, 'post-result', 'blocked outright — the catastrophic floor needs no review')
-  assert.equal(h.core.audit.view('s1')[0].outcome, 'ask')
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
+  assert.equal(h.core.audit.view('s1')[0].provenance, 'class-default', 'no reviewer was consulted')
 })
 
 test('a non-catastrophic destructive call IS reviewable', async () => {

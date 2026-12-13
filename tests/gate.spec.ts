@@ -33,16 +33,20 @@ test('read-only passes through to next() without prompting', async () => {
   assert.equal(g.audit.view('s1')[0].outcome, 'auto')
 })
 
-test('write outside workspace returns ask, not deny', async () => {
+test('write outside workspace is blocked in the guard\'s voice at the auto tier (BUG-53)', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
   const d = await gate({ name: 'write', callId: 'c2', arguments: { file_path: '/home/jo/other/x.ts' }, agent: { session } }, allowNext)
-  assert.equal(d.kind, 'ask')
-  assert.match(d.reason, /outside-workspace/)
-  assert.ok(g.capabilities.view('s1').pending.some((p) => p.capability.kind === 'write'),
-    'the capability being asked for is recorded as a pending request, not a grant')
+  // The auto tier never prompts a user who cannot see it: a would-ask call is denied
+  // HERE, naming the decider, so the agent never hears "the user rejected".
+  assert.equal(d.kind, 'deny')
+  assert.match(String(d.reason), /Blocked by Vibe Guard/)
+  assert.match(String(d.reason), /NOT by the user/, 'the block names that the user never saw it')
+  assert.match(String(d.reason), /outside-workspace/, 'the policy reason is still quoted')
+  assert.equal(g.audit.view('s1')[0].outcome, 'deny', 'one audit row, final outcome deny')
+  assert.equal(g.audit.size, 1, 'exactly one row per call — no double count')
   assert.equal(g.capabilities.view('s1').grants.length, 0,
-    'an ask records a pending request only — no authority before a user decision')
+    'a blocked call records no authority before a user decision')
 })
 
 test('secrets path denies even when a grant exists for the exact command', async () => {
@@ -57,11 +61,13 @@ test('secrets path denies even when a grant exists for the exact command', async
 test('the gate never answers an ask on the pipeline\'s behalf', async () => {
   const g = new VibeGuard(STRICT_TABLE)
   const gate = createGate(g)
-  // Destructive inside the workspace is ordinary work the sandbox covers, so use a
-  // target outside it to reach the ask path.
+  // Destructive outside the workspace: the guard blocks it in its own voice at the
+  // auto tier (the pipeline never sees an ask to resolve), and records one deny row.
   const d = await gate(exec('bash', 'rm -rf ../data'), allowNext)
-  assert.equal(d.kind, 'ask', 'the pipeline resolves it; without an answerer it fails closed')
-  assert.ok(String(d.reason).includes('escalate'), 'the agent is told to escalate to the user')
+  assert.equal(d.kind, 'deny', 'the auto tier never prompts; the guard blocks in its own voice')
+  assert.match(String(d.reason), /Blocked by Vibe Guard/, 'the decider is named, not "the user"')
+  assert.equal(g.audit.view('s1')[0].outcome, 'deny')
+  assert.equal(g.audit.size, 1, 'one audit row per call')
 })
 
 test('answerer records the domain for the session on approval', async () => {
@@ -129,8 +135,15 @@ test('a sandbox lift is never auto-denied: it goes to the normal policy / the us
   const g = new VibeGuard({ ...STRICT_TABLE, exec: 'auto' })
   const gate = createGate(g)
   const lift = (command: string) => ({ ...exec('bash', command), arguments: { command, sandbox_permissions: 'danger-full-access' } })
-  for (const c of ['ls -la', 'git commit -m x', 'cp a.txt /home/jo/other/b.txt'])
+  // Inside the workspace the sandbox already covers the call: a lift changes nothing
+  // and must never be denied by the guard.
+  for (const c of ['ls -la', 'git commit -m x'])
     assert.notEqual((await gate(lift(c), allowNext)).kind, 'deny', c)
+  // An outside-workspace lift still reaches the policy — which, at the auto tier,
+  // blocks it in the guard's own voice (BUG-53) rather than prompting an unseen user.
+  const lift2 = await gate(lift('cp a.txt /home/jo/other/b.txt'), allowNext)
+  assert.equal(lift2.kind, 'deny')
+  assert.match(String(lift2.reason), /Blocked by Vibe Guard/, 'the block names the guard, not the user')
 })
 
 test('at the ask tier (guard off) the secrets tier and rule writes still keep their guard', async () => {
