@@ -176,6 +176,28 @@ test('BUG-66: `cat >> file << \'EOF\'` with backticks/$ inside is not an opaque 
   assert.equal(interp.opaque, true)
 })
 
+// --- BUG-67: an opaque command of a benign class reaches the reviewer -------
+test('BUG-67: an unparseable command is reviewed, not deterministically denied', async () => {
+  const g = plainGuard()
+  let reviewed: ReviewInput | null = null
+  g.reflect = new Reflector(async (input: ReviewInput) => { reviewed = input; return { v: 'allow', reason: 'ordinary work' } })
+  g.autoReview = { enabled: true, classes: new Set(['network', 'outside-workspace', 'destructive', 'exec', 'secrets']) }
+  const gate = createGate(g)
+  // `echo $HOME` is opaque ($VAR) but read-only class. Pre-fix the deterministic
+  // layer denied it ("cannot be parsed") without ever consulting the model —
+  // unparseable is not evidence of danger, and the model CAN read the text.
+  const d = await gate(bash('echo $HOME'), async () => ({ kind: 'allow' }))
+  assert.equal(d.kind, 'allow', 'the reviewer clears the opaque benign-class call')
+  assert.ok(reviewed !== null, 'the reviewer was consulted for an out-of-scope class')
+  // An opaque command the reviewer does NOT clear still blocks in the guard's voice.
+  const g2 = plainGuard()
+  g2.reflect = new Reflector(async () => ({ v: 'ask', reason: 'cannot tell' }))
+  g2.autoReview = { enabled: true, classes: new Set(['network']) }
+  const d2 = await createGate(g2)(bash('echo $HOME'), async () => ({ kind: 'allow' }))
+  assert.equal(d2.kind, 'deny')
+  assert.match(String(d2.reason), /auto-approval classifier/, 'the block names the decider, not the user')
+})
+
 // --- isFetchOnly keeps rejecting the upload/data paths ----------------------
 test('isFetchOnly: uploads and data-flagged curls are not fetch-only', () => {
   assert.ok(isFetchOnly('curl http://example.com/data.json'))

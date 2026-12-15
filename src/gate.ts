@@ -324,10 +324,13 @@ export function createGate(guard: VibeGuard) {
     // never a ledger grant); anything else falls through to the block below, which
     // the auto tier resolves in the guard's voice. Catastrophic commands are NOT a
     // hard block (BUG-54): they reach the reviewer too — only a user deny rule and
-    // rule-writes stay unreviewable.
+    // rule-writes stay unreviewable. Neither does UNPARSEABILITY (BUG-67): a call
+    // the deterministic parser cannot read is not evidence of danger either, so an
+    // opaque command reaches the reviewer at ANY class — the model can read the
+    // command text even when the parser cannot.
     const commandText = isCommand ? String(args.command ?? '') : call.summary
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
-      && guard.autoReview.classes.has(call.cls)
+      && (guard.autoReview.classes.has(call.cls) || call.opaque === true)
       && guard.reflect.autoReviewAllowed(scope)
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
       // Ownership-based: a parallel call in the same session must not have the
