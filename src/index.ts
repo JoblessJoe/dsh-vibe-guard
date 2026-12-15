@@ -34,7 +34,7 @@ import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
-import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdictDetail, BUILTIN_RULES, type ReviewInput } from './reflect.ts'
+import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdictDetail, mergedRulesheet, type ReviewInput } from './reflect.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
 import { Telemetry, type TelemetryConfig } from './telemetry.ts'
@@ -118,15 +118,25 @@ export class VibeGuardService extends Service {
     // what another session enforces. The file stores the DEFAULT for sessions
     // that have no tier of their own yet (what a restart restores).
     this.core.applyTier(tier, sessionId)
-    try { mkdirSync(dirname(TIER_FILE), { recursive: true }); writeFileSync(TIER_FILE, JSON.stringify({ tier })) } catch { /* best effort */ }
     // Off must not touch the host knobs: the user's own pick (full access, read-only) stays.
-    if (tier !== 'auto') return
+    if (tier !== 'auto') {
+      this.persistTier(tier)
+      return
+    }
     const sessions = (this.ctx as { sessions?: { get?: (id: string) => unknown } }).sessions
     let session: unknown
     try { session = sessions?.get?.(sessionId) } catch { return } // draft screen: no session yet
     if (session === undefined || session === null) return // plugin state only; no Session to move the knobs on
     setApprovalPolicy(session as never, 'ask')
     setSandboxMode(session as never, 'workspace-write')
+    // B13: persist only AFTER the knobs moved. Writing the tier file first let a
+    // failed knob move leave the restart-default claiming a tier the session
+    // never enforced.
+    this.persistTier(tier)
+  }
+
+  private persistTier(tier: Tier): void {
+    try { mkdirSync(dirname(TIER_FILE), { recursive: true }); writeFileSync(TIER_FILE, JSON.stringify({ tier })) } catch { /* best effort */ }
   }
 }
 
@@ -212,15 +222,12 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const reviewModel = autoReviewCfg.model
   const reviewTimeoutMs = autoReviewCfg.timeoutMs ?? 15_000
   // The rulesheet: the user's standing rules merged over the built-in ones. The
-  // built-in memory rule is always present — config cannot remove it, only add.
-  const rs = autoReviewCfg.rulesheet ?? {}
-  const rulesheet = {
-    allow: [...BUILTIN_RULES.allow, ...(rs.allow ?? [])],
-    deny: [...(rs.deny ?? [])],
-    environment: [...(rs.environment ?? [])],
-  }
+  // built-ins are ALWAYS present — config cannot remove them, only add (BUG-60).
+  const rulesheet = mergedRulesheet(autoReviewCfg.rulesheet ?? {})
   core.reflect = new Reflector(async (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: { input: number; output: number; total: number; cacheRead: number | null } | null) => void) => {
-    const exec = core.execByScope.get(input.scope)
+    // B8: prefer the exec this review was called for — the shared scope slot can
+    // be swapped by a concurrent same-scope call between set and read.
+    const exec = input.exec ?? core.execByScope.get(input.scope)
     const header = exec?.agent?.session?.requestHeader?.() as { config?: { provider?: string; model?: string } } | undefined
     const provider = reviewProvider ?? header?.config?.provider
     const model = reviewModel ?? header?.config?.model
@@ -265,7 +272,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   //    injected content and is rejected.
   ctx.on('session/event', (session: any, event: any) => {
     if (event?.type !== 'user/message') return
-    userText.record(String(session?.id ?? ''), event.data)
+    // No session id → nothing to key on: recording under '' would pollute a
+    // bucket no decision ever reads (review B4). The tracker itself validates
+    // the message shape (source.kind === 'user' only, structured content
+    // flattened) — unusable text is skipped, never stored as garbage.
+    const sessionId = typeof session?.id === 'string' ? session.id : ''
+    if (sessionId === '') return
+    userText.record(sessionId, event.data)
   })
 
   // 1. The vibe-check stage.
@@ -400,6 +413,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
           scope, command, cls: call.cls,
           reason: `agent claim (untrusted): ${String(args.reason ?? '(none)')}`,
           userMessages: core.userText?.recent(scope) ?? [],
+          exec,
         }, call.fingerprint, exec?.signal)
         const next = verdict === 'allow'
           ? 'Run the exact command again now; it passes once.'
@@ -439,17 +453,26 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // event to a local SQLite DB for later analysis. Nothing is uploaded; the DB
   // stays on this machine and is never part of the published package. Set up
   // LAST so the startup event sees the final tier and auto-review config.
+  // Registered as an effect so the SQLite handle is closed on plugin unload —
+  // an open handle keeps the process alive and leaks per hot-swap (review B10).
   if (config.telemetry?.enabled === true) {
-    core.telemetry = new Telemetry(config.telemetry.dbPath, config.telemetry.retentionDays)
-    core.audit.sink = (d) => core.telemetry?.decision(d)
-    core.telemetry.event('startup', null, {
-      dbPath: core.telemetry.dbPath,
-      tier: core.currentTier(),
-      autoReview: core.autoReview === null ? null
-        : { enabled: core.autoReview.enabled, classes: [...core.autoReview.classes] },
-      memoryRoots: core.memoryRoots.length,
-      tools: config.tools !== false,
-    })
+    ctx.effect(() => {
+      core.telemetry = new Telemetry(config.telemetry?.dbPath, config.telemetry?.retentionDays)
+      core.audit.sink = (d) => core.telemetry?.decision(d)
+      core.telemetry.event('startup', null, {
+        dbPath: core.telemetry.dbPath,
+        tier: core.currentTier(),
+        autoReview: core.autoReview === null ? null
+          : { enabled: core.autoReview.enabled, classes: [...core.autoReview.classes] },
+        memoryRoots: core.memoryRoots.length,
+        tools: config.tools !== false,
+      })
+      return () => {
+        core.audit.sink = null
+        core.telemetry?.close()
+        core.telemetry = null
+      }
+    }, 'dsh-vibe-guard.telemetry')
   }
 
   return service

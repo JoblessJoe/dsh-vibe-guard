@@ -26,6 +26,9 @@ export interface ActiveGrant {
   tool: string
   capability: Capability
   scope: string
+  /** The command fingerprint this grant was approved for, when it came from an
+   *  approval of an exact command (BUG-63: revoke-by-fingerprint keys on this). */
+  fingerprint?: string
   grantedAt: number
   expiresAt: number | null
   source: 'user' | 'approval'
@@ -40,7 +43,7 @@ export interface PendingRequest {
   at: number
 }
 
-export const CAPABILITY_TTL_MS = 24 * 60 * 60 * 1000
+export const CAPABILITY_TTL_MS: number | null = 24 * 60 * 60 * 1000
 
 export class CapabilityRegistry {
   private declared = new Map<string, DeclaredTool>()
@@ -90,12 +93,13 @@ export class CapabilityRegistry {
     return g
   }
 
-  grant(tool: string, capability: Capability, scope: string, source: 'user' | 'approval'): ActiveGrant {
+  grant(tool: string, capability: Capability, scope: string, source: 'user' | 'approval', fingerprint?: string): ActiveGrant {
     const key = `${scope}\u0000${tool}\u0000${capability.kind}\u0000${capability.target ?? '*'}`
     const g: ActiveGrant = {
       tool,
       capability,
       scope,
+      fingerprint,
       grantedAt: Date.now(),
       expiresAt: CAPABILITY_TTL_MS === null ? null : Date.now() + CAPABILITY_TTL_MS,
       source,
@@ -104,10 +108,17 @@ export class CapabilityRegistry {
     return g
   }
 
+  /**
+   * Revoke by the fingerprint the grant was approved for (BUG-63: the old
+   * key-suffix match could never hit — grant keys carry no fingerprint — so
+   * capability grants were effectively unrevocable through this path).
+   * Legacy behaviour kept as a fallback: a grant whose TARGET equals the
+   * fingerprint is still removed.
+   */
   revoke(fingerprint: string): boolean {
     let removed = false
-    for (const key of [...this.grants.keys()]) {
-      if (key.endsWith(`\u0000${fingerprint}`)) {
+    for (const [key, g] of [...this.grants]) {
+      if (g.fingerprint === fingerprint || key.endsWith(`\u0000${fingerprint}`)) {
         this.grants.delete(key)
         removed = true
       }
@@ -115,7 +126,19 @@ export class CapabilityRegistry {
     return removed
   }
 
+  /** Drop expired grants and stale pending asks (review B10): presentation
+   *  state must not accumulate in a long-lived process. */
+  private sweep(now = Date.now()): void {
+    for (const [key, g] of this.grants) {
+      if (g.expiresAt !== null && g.expiresAt < now) this.grants.delete(key)
+    }
+    for (const [key, p] of this.pending) {
+      if (now - p.at >= CAPABILITY_TTL_MS) this.pending.delete(key)
+    }
+  }
+
   view(scope: string): { declared: DeclaredTool[]; grants: ActiveGrant[]; pending: PendingRequest[] } {
+    this.sweep()
     return {
       declared: [...this.declared.values()],
       grants: [...this.grants.values()].filter((g) => g.scope === scope),

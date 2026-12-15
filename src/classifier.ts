@@ -72,7 +72,11 @@ function dotenvUsable(cmd: string, part: string, command: string): boolean {
   if (!DISPLAY.has(cmd)) return true // source, docker --env-file, ls, cp, test, node --env-file, ...
   if (/\s-\w*[qc]\w*(\s|$)/.test(part) && (cmd === 'grep' || cmd === 'rg')) return true // existence / count only
   if (/(cut\s+-d\s*=?\s*['"]?=?['"]?\s*-f\s*1|sed\s+(-E\s+|-r\s+)?['"]s(.)[^'"]*=[^'"]*\2=?<?[\w*]*>?\2|awk\s+-F\s*['"]?=['"]?\s+'\{\s*print\s+\$1\s*\}'|\|\s*wc\b)/.test(command)) return true
-  return /\.env\S*\s*\|\s*(xargs|docker|podman|psql|mysql|env|sh|bash|source|tee|kubectl|gh|vercel|fly|heroku)\b/.test(command) // piped into a consumer, not printed
+  // Piped into a consumer, not printed. `tee` is NOT a consumer: it writes the
+  // values to a file, so `cat .env | tee /tmp/x` is read-secrets + write-anywhere
+  // (BUG-62). `xargs` stays: it feeds values into another program, and whatever
+  // that program does is classified on its own terms.
+  return /\.env\S*\s*\|\s*(xargs|docker|podman|psql|mysql|env|sh|bash|source|kubectl|gh|vercel|fly|heroku)\b/.test(command)
 }
 
 const SYSTEM_DIR = /^\/(etc|usr|boot|bin|sbin|lib|lib64|var\/lib|sys|proc|root)(\/|$)/
@@ -221,8 +225,9 @@ function resolveRelative(raw: string, workspaceRoot: string): string {
   return pathResolve(workspaceRoot, raw)
 }
 
-/** Shell-ish word split that respects single and double quotes. */
-function words(part: string): string[] {
+/** Shell-ish word split that respects single and double quotes. Exported: the
+ *  fetch-only check in policy.ts needs the same quote-aware argv view. */
+export function words(part: string): string[] {
   const out: string[] = []
   const re = /"([^"]*)"|'([^']*)'|(\S+)/g
   let m: RegExpExecArray | null
@@ -252,11 +257,38 @@ function isRedirectToken(word: string): boolean {
   return /^[0-9]*&?[<>]/.test(word) || /^&\d+$/.test(word)
 }
 
-/** Redirect targets (`2>/dev/null`, `> path`, `>> path`, `&> path`) are write targets, relative or absolute. */
+/**
+ * Redirect targets (`2>/dev/null`, `> path`, `>> path`, `&> path`) are write
+ * targets, relative or absolute. Bash needs no whitespace before the operator —
+ * `echo x>/etc/cron.d/y` writes /etc/cron.d/y — so the operator is matched
+ * ANYWHERE in the part (BUG-58), with quoted spans masked first so a `>` inside
+ * quotes is not read as one. The target itself may still be quoted.
+ */
 function redirectTargets(part: string): string[] {
-  return [...part.matchAll(/(?:^|[\s;])[0-9]*&?>{1,2}\s*("([^"]+)"|'([^']+)'|([^\s;]+))/g)]
-    .map((m) => m[2] ?? m[3] ?? m[4])
-    .filter((t) => t !== undefined && t !== '' && !isStandardSink(t))
+  // Mask only the CONTENTS of quoted spans, keeping the quote characters: a `>`
+  // inside quotes must not read as a redirect, but `>"/etc/x"` IS a redirect to
+  // /etc/x and the quote chars are what the target regex below needs to match.
+  // (Blanking the whole span, quotes included, erased the operator's neighbour
+  // and lost the target entirely — BUG-58 quoted case.)
+  const masked = part.replace(/"([^"]*)"|'([^']*)'/g, (m, d, s) => {
+    const inner = d ?? s ?? ''
+    return (m[0] ?? '') + ' '.repeat(inner.length) + (m[m.length - 1] ?? '')
+  })
+  const out: string[] = []
+  const re = /[0-9]*&?>{1,2}\s*/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(masked)) !== null) {
+    const after = part.slice(m.index + m[0].length)
+    const quoted = /^"([^"]*)"/.exec(after) ?? /^'([^']*)'/.exec(after)
+    if (quoted !== null) {
+      out.push(quoted[1])
+      re.lastIndex = m.index + m[0].length + quoted[0].length
+      continue
+    }
+    const bare = /^[^\s;]+/.exec(after)
+    if (bare !== null) out.push(bare[0])
+  }
+  return out.filter((t) => t !== '' && !isStandardSink(t))
 }
 
 /**

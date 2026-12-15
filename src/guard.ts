@@ -76,8 +76,8 @@ export class VibeGuard {
   readonly userText: UserTextTracker | null
   /**
    * The agent's memory roots (discovered at startup, extended by the plugin
-   * config). Calls whose every resolved path lives under one of them are never
-   * blocked — BUG-35: a blocked memory write silently loses knowledge.
+   * config). Calls that touch the agent's own memory are never blocked —
+   * BUG-35: a blocked memory write silently loses knowledge.
    */
   memoryRoots: string[] = []
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
@@ -143,12 +143,16 @@ export class VibeGuard {
    * the secrets filename heuristic — a memory file named `token.md` is a note,
    * not a credential store.
    *
-   * The edges: destructive (deleting memory is a different act) and network
-   * (memory flowing OUT is exfiltration) keep their gating; `exec` runs unseen
-   * code; an opaque command's paths are not evidence. A `secrets` class passes
-   * only when every path is memory — then it is the filename heuristic firing
-   * on a note; a real secret path (`cat ~/.ssh/id_rsa | tee memory/x.md`)
-   * keeps the tier.
+   * The test is "ANY resolved path lives under a memory root", not "every": a
+   * compound command like `echo x >> memory/y.md` carries stray operand paths
+   * (the word `x` resolves to a non-memory path) that are not real targets, and
+   * an every-paths test would reject legitimate memory writes over them (review
+   * B7). The stricter classes are excluded below, so what cannot be smuggled
+   * through: network (memory flowing OUT is exfiltration), destructive
+   * (deleting memory is a different act), exec (runs unseen code), rule-write.
+   * A `secrets` class passes only when EVERY path is memory — then it is the
+   * filename heuristic firing on a note; a real secret path
+   * (`cat ~/.ssh/id_rsa | tee memory/x.md`) keeps the tier.
    */
   isMemoryWrite(call: ClassifiedCall): boolean {
     if (this.memoryRoots.length === 0 || call.opaque || call.paths.length === 0) return false
