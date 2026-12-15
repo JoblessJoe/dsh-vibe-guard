@@ -73,7 +73,7 @@ tool call -> classify (full command, no prefix match)
 3. **Your deny rules.** Permanent until you revoke them.
 4. **Network:** default-deny; a domain you approve is allowed for the session. Only plain read-only `curl`/`wget` fetches ride the auto-pass — `ssh`, `scp`, `git clone`, uploads and installs all need an allowlist entry.
 5. **Trust ledger:** a grant is the exact parsed command + resolved target, never a glob. `rm -rf build/` approved does not cover `rm -rf ../data`.
-6. **Unparseable commands** (`$VAR`, `$(...)`, `-c`/`-e` payloads) never auto-pass on their class — at any tier. The reviewer decides them, or you do.
+6. **Unparseable commands** (`$VAR`, `$(...)`, `-c`/`-e` payloads) never auto-pass on their class — at any tier. The reviewer decides them, or you do. Unparseable is not *dangerous*: it goes to the reviewer even when the class would otherwise be safe. The parser reads what bash really reads — quoted heredoc bodies, escaped `\$`, `$((1+2))` math and `#` comments are data, not code — so ordinary commands are not flagged for being "unreadable".
 7. **Class default** (`auto` / `ask`). The two tiers are `auto` (the table below) and `ask` (guard off — the host's rules decide; only the secrets tier and rule writes keep their guard).
 8. **Reviewer** (if enabled) on calls that would ask. Otherwise **you** are asked. No answerer means denied (fail closed).
 
@@ -85,7 +85,7 @@ tool call -> classify (full command, no prefix match)
 | `network` | pause once | `curl`, `ssh`, `pip/npm install`, `git push` |
 | `outside-workspace` | pause once | writes, `cp`/`mv`, redirects outside |
 | `destructive` | auto inside, pause outside | `rm`, `git reset --hard`, `chmod -R` |
-| `catastrophic` | **always asks you** | `rm -rf /` or `~`, `dd if=`, `mkfs`, `DROP`, force-push |
+| `catastrophic` | **reviewer decides** | `rm -rf /` or `~`, `dd if=`, `mkfs`, `DROP`, force-push |
 | `secrets` | **deny** | see above |
 | `rule-write` | ask, never auto | the `vibe_guard_rule` tool |
 
@@ -98,7 +98,7 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **Permissive:** it traces your task from your own typed messages and allows unless the call contradicts you or is destructive beyond recovery.
 - **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection).
 - **One call only:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
-- **Two floors it cannot cross:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…) skip it and are blocked outright; secrets and your deny rules are never reviewable.
+- **Two floors it cannot cross:** secrets and your deny rules are never reviewable — everything else, including calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks.
 - **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Generic defaults ship built in (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls), and a built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.

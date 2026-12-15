@@ -1,6 +1,6 @@
 {
   "name": "dsh-vibe-guard",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "The middle permission tier between workspace-write and danger-full-access for DeepSeek Harness: a deterministic command classifier (vibe-check) on the tools pipeline, a hard secrets deny tier no allow rule can override, default-deny network gating with a per-session domain allowlist, per-tool capability declarations with per-session grants, and an append-only user-sourced trust ledger where 'always allow' is scoped to the exact parsed command, not a glob.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/dsh-vibe-guard",
