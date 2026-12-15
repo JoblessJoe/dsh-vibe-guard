@@ -160,6 +160,22 @@ test('B5: "don\'t research the web" does not arm webResearch', () => {
   assert.equal(t.webResearchActive('s1'), false)
 })
 
+// --- BUG-66: a quoted heredoc is data, not unparseable code -----------------
+test('BUG-66: `cat >> file << \'EOF\'` with backticks/$ inside is not an opaque ask', () => {
+  // The exact shape that got blocked in practice: a markdown snippet full of
+  // `backticks` and $vars appended via a quoted-delimiter heredoc.
+  const cmd = "cd /w && cat >> BUGS.md << 'EOF'\n- entry with `code` and $vars\nEOF\ntail -1 BUGS.md"
+  const cls = classify('bash', { command: cmd }, WORKSPACE, resolvePath)
+  assert.equal(cls.opaque, false, 'a quoted heredoc body is literal data, not shell code')
+  assert.notEqual(cls.cls, 'read-only', 'the append is still a workspace write')
+  // An UNQUOTED delimiter lets bash expand $(...) inside the body → stays opaque.
+  const unquoted = classify('bash', { command: "cat << EOF\nhi $(whoami)\nEOF" }, WORKSPACE, resolvePath)
+  assert.equal(unquoted.opaque, true)
+  // A heredoc feeding an interpreter: the body IS the program → opaque.
+  const interp = classify('bash', { command: "bash << 'EOF'\necho hi\nEOF" }, WORKSPACE, resolvePath)
+  assert.equal(interp.opaque, true)
+})
+
 // --- isFetchOnly keeps rejecting the upload/data paths ----------------------
 test('isFetchOnly: uploads and data-flagged curls are not fetch-only', () => {
   assert.ok(isFetchOnly('curl http://example.com/data.json'))
