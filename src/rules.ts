@@ -129,13 +129,16 @@ export class RuleStore {
   }
 
   /** A confirmed deny rule matching a path or host. Permanent: nothing overrides it.
-   *  A `project`-scoped rule matches when `project` equals its scope key. */
-  denyMatch(scopeKey: string, path: string | null, host: string | null, project?: string): Rule | undefined {
+   *  A `project`-scoped rule matches when `project` equals its scope key.
+   *  `host` may be one host or every host of a compound command: a deny rule for
+   *  a domain matches when ANY host of the call is that domain (BUG-57). */
+  denyMatch(scopeKey: string, path: string | null, host: string | readonly string[] | null, project?: string): Rule | undefined {
+    const hosts = host === null ? [] : Array.isArray(host) ? (host as readonly string[]) : [host]
     return this.live(scopeKey, project).find((r) => {
       if (r.effect !== 'deny' && r.effect !== 'never-read') return false
       if (r.target === null) return false
       if (path !== null && (path === r.target || path.startsWith(r.target.endsWith('/') ? r.target : `${r.target}/`))) return true
-      if (host !== null && host === r.target) return true
+      if (hosts.some((h) => h === r.target)) return true
       return false
     })
   }

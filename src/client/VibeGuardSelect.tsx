@@ -4,7 +4,7 @@
  * picker (lowest renders) instead of decorating a second command. Host rows still switch
  * through `/permission <preset>`; tier rows go through POST /tier (the two real knobs).
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, Menu, PermissionIconAutoReviewRegular, PermissionIconFullAccessRegular,
@@ -43,24 +43,25 @@ const AUTO_REVIEW = 'auto'
 const TIER_PREFIX = 'vg:'
 const VG_ID = TIER_PREFIX + 'auto'
 
-/** Our shield with </>, 16px like the host glyphs, in the Vibe Guard purples (not currentColor). */
-const VibeGuardGlyph = (): ReactNode => (
+/** Our shield with </>, 16px like the host glyphs, in the Vibe Guard purples (not currentColor).
+ *  C7: gradient ids are per-instance — two rendered instances would otherwise
+ *  collide on the same document and the first definition would win. */
+const VibeGuardGlyph = ({ uid }: { uid: string }): ReactNode => (
   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>
   <defs>
-    <linearGradient id="vg-s" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa"/><stop offset="1" stopColor="#6d28d9"/></linearGradient>
-    <linearGradient id="vg-f" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa" stopOpacity=".28"/><stop offset="1" stopColor="#6d28d9" stopOpacity=".1"/></linearGradient>
+    <linearGradient id={`vg-s-${uid}`} x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa"/><stop offset="1" stopColor="#6d28d9"/></linearGradient>
+    <linearGradient id={`vg-f-${uid}`} x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#a78bfa" stopOpacity=".28"/><stop offset="1" stopColor="#6d28d9" stopOpacity=".1"/></linearGradient>
   </defs>
-  <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" fill="url(#vg-f)" stroke="url(#vg-s)" strokeWidth="1.6" strokeLinejoin="round"/>
+  <path d="M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5l-8-3z" fill={`url(#vg-f-${uid})`} stroke={`url(#vg-s-${uid})`} strokeWidth="1.6" strokeLinejoin="round"/>
   <path d="M8.6 8.8 5.9 11.5l2.7 2.7M15.4 8.8l2.7 2.7-2.7 2.7M13.1 8.2l-2.2 6.6" fill="none" stroke="#7c3aed" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
   </svg>
 )
 
-const glyphs = new Map<string, ReactNode>([
+const hostGlyphs = new Map<string, ReactNode>([
   ['read-only', <PermissionIconReadOnlyRegular />],
   ['workspace-write', <PermissionIconWorkspaceWriteRegular />],
   [FULL_ACCESS, <PermissionIconFullAccessRegular />],
   [AUTO_REVIEW, <PermissionIconAutoReviewRegular />],
-  [VG_ID, <VibeGuardGlyph />],
 ])
 
 // The host's own trigger styling (PermissionSelect.module.css), as one scoped sheet.
@@ -87,8 +88,23 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<string | null>(null)
   const [ack, setAck] = useState(false)
+  // C3: a failed tier/preset switch used to be swallowed with zero feedback
+  // ('tier.failed' existed for exactly this). Shown under the trigger until the
+  // next successful pick. 'load.failed' covers a catalog that never loaded.
+  const [failed, setFailed] = useState<'load' | 'change' | null>(null)
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const glyphs = new Map(hostGlyphs)
+  glyphs.set(VG_ID, <VibeGuardGlyph uid={uid} />)
 
-  useEffect(() => { void loadCatalog().then(setOptions).catch(() => setOptions([])) }, [loadCatalog])
+  // C4-adjacent: the loader is stable now (memoized in index.tsx), but guard
+  // against a re-run anyway and never leave the dropdown empty without a trace.
+  useEffect(() => {
+    let live = true
+    void loadCatalog()
+      .then((o) => { if (live) setOptions(o) })
+      .catch(() => { if (live) { setOptions([]); setFailed('load') } })
+    return () => { live = false }
+  }, [loadCatalog])
 
   if (selection === undefined || options === null) return null
 
@@ -132,11 +148,17 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
 
   const run = (p: Promise<boolean>): void => {
     setBusy(true)
-    void p.catch(() => false).then(() => setBusy(false))
+    setFailed(null)
+    void p.then((ok) => { if (!ok) setFailed('change') }).catch(() => setFailed('change')).then(() => setBusy(false))
   }
   const apply = (id: string): void => {
     // A host pick turns Vibe Guard off (tier back to the strict `ask`); our row turns it on.
-    run(id.startsWith(TIER_PREFIX) ? setTier('auto') : selectHost(id).then(ok => setTier('ask').then(() => ok)))
+    // C3: the old chain ignored setTier's result — a failed tier write left the host
+    // preset switched while the guard tier stayed auto, silently. Now any failed
+    // step surfaces 'tier.failed' instead.
+    run(id.startsWith(TIER_PREFIX)
+      ? setTier('auto')
+      : selectHost(id).then((hostOk) => (hostOk ? setTier('ask') : false)))
   }
   const choose = (id: string): void => {
     setOpen(false)
@@ -150,6 +172,9 @@ export function VibeGuardSelect({ locked, loadCatalog, selectHost, setTier, useP
   return (
     <>
       <style>{CSS}</style>
+      {failed !== null && (
+        <span role="status" style={{ fontSize: 11, color: '#e5484d' }}>{t(failed === 'load' ? 'load.failed' : 'tier.failed')}</span>
+      )}
       <Menu
         open={open}
         items={items}

@@ -46,8 +46,12 @@ const stores = new Map<SessionId, SnapshotStore<VibeGuardState>>()
  */
 const api = (p: string) => '/api/dsh-vibe-guard/' + p
 
+/** C1: a non-2xx response is an error, never a body. The old version returned
+ *  error JSON (or threw on an HTML error page) and callers cast it to a view —
+ *  a 500 turned into a white-screen tab. */
 async function getJson(path: string): Promise<any> {
   const res = await fetch(api(path), { headers: { accept: 'application/json' } })
+  if (!res.ok) throw new Error(`GET ${path}: HTTP ${res.status}`)
   return res.json()
 }
 
@@ -57,14 +61,25 @@ async function postJson(path: string, body: unknown): Promise<any> {
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
+  if (!res.ok) throw new Error(`POST ${path}: HTTP ${res.status}`)
   return res.json()
+}
+
+/** C1: validate the host shape BEFORE casting — a schema change or an error body
+ *  must degrade to the error state, not crash the tab on `Object.values(undefined)`. */
+function isView(x: unknown): x is VibeGuardView {
+  return typeof x === 'object' && x !== null
+    && typeof (x as VibeGuardView).mode === 'string'
+    && typeof (x as VibeGuardView).classes === 'object'
+    && Array.isArray((x as VibeGuardView).ledger)
 }
 
 /** Resolve the view for one Session through the host route. */
 async function viewOf(sessionId: SessionId): Promise<VibeGuardView | null> {
   try {
     const body = await getJson(`state?session=${encodeURIComponent(sessionId)}`)
-    return (body?.view ?? body) as VibeGuardView
+    const view = (body?.view ?? body) as unknown
+    return isView(view) ? view : null
   } catch {
     return null
   }
@@ -103,6 +118,19 @@ export function apply(ctx: ClientContext): void {
     return () => {}
   }, 'vibe-guard: store refresh on mount')
 
+  // C2: host-side changes (agent approvals, a tier moved elsewhere, another
+  // client) never reach the store on their own. Refresh whenever the window
+  // regains focus — cheap (one GET per visible session) and kills the stale-tab
+  // class of bugs.
+  ctx.effect(() => {
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'visible') return
+      for (const sessionId of stores.keys()) void refresh(sessionId, t)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { document.removeEventListener('visibilitychange', onVisible) }
+  }, 'vibe-guard: refresh on focus')
+
   ctx.effect(() => () => { stores.clear() }, 'vibe-guard: store cache')
 
   // ponytail: /permission decoration removed — dsh 0.2.2 decorates it itself (duplicate throws,
@@ -119,17 +147,36 @@ export function apply(ctx: ClientContext): void {
 
   const tabInject = (sessionId: SessionId): VibeGuardTabInjected => ({
     hooks: { vibeGuard: storeFor(sessionId, t) },
+    // C1/C3: a network failure must resolve to `false`, never throw — the tab's
+    // failure feedback (`if (!(await revoke(...))) setFailed(...)`) is skipped
+    // entirely by a throw.
     revoke: async (fingerprint: string) => {
-      const body = await postJson('revoke', { session: sessionId, fingerprint })
-      if (body?.ok === true) await refresh(sessionId, t)
-      return body?.ok === true
+      try {
+        const body = await postJson('revoke', { session: sessionId, fingerprint })
+        if (body?.ok === true) await refresh(sessionId, t)
+        return body?.ok === true
+      } catch {
+        return false
+      }
     },
     setTier: async (tier: Tier) => {
-      const body = await postJson('tier', { session: sessionId, tier })
-      if (body?.ok === true) await refresh(sessionId, t)
-      return body?.ok === true
+      try {
+        const body = await postJson('tier', { session: sessionId, tier })
+        if (body?.ok === true) await refresh(sessionId, t)
+        return body?.ok === true
+      } catch {
+        return false
+      }
     },
   })
+
+  // C4: one stable catalog loader for every Select instance — rebuilt per inject
+  // call it would change identity every render and re-trigger the fetch effect.
+  const loadCatalog = async (): Promise<import('./VibeGuardSelect.tsx').HostOption[]> => {
+    const r = await ctx.remote.permissionPresets.catalog()
+    if (!r.ok) throw new Error(r.error.message)
+    return r.value.options
+  }
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
     { name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject: tabInject },
@@ -143,11 +190,7 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: (sessionId: SessionId): VibeGuardSelectInjected => ({
       ...tabInject(sessionId),
-      loadCatalog: async () => {
-        const r = await ctx.remote.permissionPresets.catalog()
-        if (!r.ok) throw new Error(r.error.message)
-        return r.value.options
-      },
+      loadCatalog,
       selectHost: async (preset: string) => {
         const live = ctx.sessions.binding(sessionId)?.session
         if (live === undefined) return false

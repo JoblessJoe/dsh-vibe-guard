@@ -25,6 +25,9 @@ export type VibeGuardTabProps =
 
 const TIER_ORDER = ['auto', 'ask', 'deny'] as const
 
+/** How many ledger/decision rows the tab shows before a "showing N of M" line. */
+const LIST_LIMIT = 40
+
 function fmtTime(at: number): string {
   return new Date(at).toLocaleString()
 }
@@ -64,12 +67,15 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 /**
  * Render one Session's Vibe Guard page.
  * @param props - the session store, the host actions and localized copy.
- * @returns the tier switch, the class counts and the five sections.
+ * @returns the class counts and the sections. (Tier switching lives in the
+ * chat-box dropdown, not here — the tab is read/revoke only.)
  */
 export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
+  // C5: one revoke in flight at a time — a double click used to fire two POSTs.
+  const [busy, setBusy] = useState<string | null>(null)
 
   if (state.error !== null) return <p style={S.muted}>{state.error}</p>
   if (view === null) return <p style={S.muted}>{t('loading')}</p>
@@ -80,6 +86,25 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
 
   const decisions = view.decisions
   const live = view.grants.filter(g => g.expiresAt === null || g.expiresAt > Date.now())
+
+  const doRevoke = async (fingerprint: string): Promise<void> => {
+    if (busy !== null) return
+    setBusy(fingerprint)
+    try {
+      const ok = await revoke(fingerprint)
+      // C5: clear the failure on success — the old `failed` set was never
+      // cleared, so a retry that worked still showed "revoke failed".
+      setFailed(prev => {
+        if (!prev.has(fingerprint)) return prev
+        const next = new Set(prev)
+        next.delete(fingerprint)
+        return next
+      })
+      if (!ok) setFailed(prev => new Set(prev).add(fingerprint))
+    } finally {
+      setBusy(null)
+    }
+  }
 
   return (
     <div style={S.page}>
@@ -96,8 +121,11 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
         {view.ledger.length === 0
           ? <p style={S.muted}>{t('empty.ledger')}</p>
           : <ul style={S.list}>
-            {view.ledger.slice(0, 40).map(e => <DecisionLine key={e.id} e={e} t={t} />)}
+            {view.ledger.slice(0, LIST_LIMIT).map(e => <DecisionLine key={e.id} e={e} t={t} />)}
           </ul>}
+        {view.ledger.length > LIST_LIMIT && (
+          <p style={S.muted}>{t('showing', { shown: String(LIST_LIMIT), total: String(view.ledger.length) })}</p>
+        )}
       </Section>
 
       <Section title={t('section.grants')}>
@@ -112,7 +140,7 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
                 <span style={S.meta}>
                   {expiryOf(g, t)} · {g.source === 'user' ? t('grant.source.user') : t('grant.source.approval')}
                 </span>
-                <button type="button" style={S.dangerBtn} onClick={async () => { if (!(await revoke(g.fingerprint))) setFailed(v => new Set([...v, g.fingerprint])) }}>
+                <button type="button" style={S.dangerBtn} aria-label={`${t('revoke')} ${g.fingerprint}`} disabled={busy !== null} onClick={() => { void doRevoke(g.fingerprint) }}>
                   {t('revoke')}
                 </button>
                 {failed.has(g.fingerprint) ? <span style={S.errText}>{t('revoke.failed')}</span> : null}
@@ -136,7 +164,7 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
                   {r.scope} · {t('decision.provenance')}: {r.provenance}
                   {r.expiresAt !== null ? ` · ${t('grant.expires')} ${fmtTime(r.expiresAt)}` : ` · ${t('grant.never')}`}
                 </span>
-                <button type="button" style={S.dangerBtn} onClick={async () => { if (!(await revoke(r.id))) setFailed(v => new Set([...v, r.id])) }}>
+                <button type="button" style={S.dangerBtn} aria-label={`${t('revoke')} ${r.text}`} disabled={busy !== null} onClick={() => { void doRevoke(r.id) }}>
                   {t('revoke')}
                 </button>
                 {failed.has(r.id) ? <span style={S.errText}>{t('revoke.failed')}</span> : null}
@@ -168,10 +196,13 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
 
       <Section title={t('section.decisions')}>
         {decisions.length === 0
-          ? <p style={S.muted}>{t('empty.ledger')}</p>
+          ? <p style={S.muted}>{t('empty.decisions')}</p>
           : <ul style={S.list}>
-            {decisions.slice(0, 40).map(e => <DecisionLine key={e.id} e={e} t={t} />)}
+            {decisions.slice(0, LIST_LIMIT).map(e => <DecisionLine key={e.id} e={e} t={t} />)}
           </ul>}
+        {decisions.length > LIST_LIMIT && (
+          <p style={S.muted}>{t('showing', { shown: String(LIST_LIMIT), total: String(decisions.length) })}</p>
+        )}
       </Section>
     </div>
   )

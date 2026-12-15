@@ -30,6 +30,21 @@ const KEEP = 50
 /** "research on the web", "look it up online", "web research", "search the internet" ... */
 const WEB_RESEARCH = /\b(research|look\s*up|search|google|find\s*out)\b[^.\n]{0,40}\b(web|online|internet)\b|\b(web|online|internet)\s+(research|search)\b/i
 
+/** A refusal right before the research ask: "don't research the web, use the local copy"
+ *  must NOT arm the fetch-only auto-pass (review B5). Mirrors the gate's NEGATION
+ *  idea: a negation within the 40 characters before the match disqualifies it. */
+const NEGATION_BEFORE = /\b(don'?t|do\s+not|doesn'?t|never|no|not|stop|avoid|refrain|without)\b[^.\n]{0,40}$/i
+
+function researchRequested(text: string): boolean {
+  // matchAll needs a global flag; the shared pattern stays non-global.
+  const re = new RegExp(WEB_RESEARCH.source, 'gi')
+  for (const m of text.matchAll(re)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0)
+    if (!NEGATION_BEFORE.test(before)) return true
+  }
+  return false
+}
+
 export class UserTextTracker {
   private seen = new Map<string, string[]>()
   /** Sessions whose LATEST user message asked for web research. */
@@ -51,7 +66,7 @@ export class UserTextTracker {
     const text = textOf(message.content)
     if (text === '') return
     // Authority comes only from the user's own words, and only the latest message counts.
-    if (WEB_RESEARCH.test(text)) this.research.add(sessionId)
+    if (researchRequested(text)) this.research.add(sessionId)
     else this.research.delete(sessionId)
     const list = this.seen.get(sessionId) ?? []
     list.push(text)

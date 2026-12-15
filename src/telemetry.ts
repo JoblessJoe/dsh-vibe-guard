@@ -74,6 +74,9 @@ export class Telemetry {
       }
       this.db = new DatabaseSync(this.dbPath)
       this.db.exec('PRAGMA journal_mode = WAL;')
+      // B9: two dsh processes sharing the DB must not kill the sink with
+      // SQLITE_BUSY on the first concurrent write.
+      this.db.exec('PRAGMA busy_timeout = 2000;')
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS decisions (
           id          TEXT NOT NULL,
@@ -101,6 +104,11 @@ export class Telemetry {
         CREATE INDEX IF NOT EXISTS idx_events_kind ON events (kind);
       `)
       try { chmodSync(this.dbPath, 0o600) } catch { /* best effort */ }
+      // B9: the WAL and SHM sidecars carry the same command history and are
+      // created on first write — lock them down too, best effort.
+      for (const suffix of ['-wal', '-shm']) {
+        try { chmodSync(this.dbPath + suffix, 0o600) } catch { /* not created yet */ }
+      }
       // Retention: a long-lived opt-in DB must not grow forever. Old rows are
       // dropped at startup (indexed on `at`, so this is cheap). 0 = keep forever.
       if (retentionDays > 0) {
@@ -127,26 +135,32 @@ export class Telemetry {
           d.cls ?? null, d.outcome, d.reason ?? null, d.provenance ?? null,
           typeof d.latencyMs === 'number' ? Math.round(d.latencyMs) : null)
     } catch {
-      this.dead = true
-      this.warnOnce('telemetry: decision write failed — telemetry disabled for this process')
+      // B9: one bad row must not kill the sink for the whole process — skip it.
+      this.warnOnce('telemetry: decision write failed — that row was skipped')
     }
   }
 
   /** Record a lifecycle event (startup, tier change, reviewer verdict, rule write, …). Never throws. */
   event(kind: string, session: string | null, detail: Record<string, unknown> = {}): void {
     if (this.db === null || this.dead) return
+    // B9: a circular or unserializable detail used to throw here and (via the
+    // old dead-on-write path) killed the ENTIRE sink. Serialize per event with a
+    // fallback; only a failed WRITE disables the sink.
+    let serialized: string
+    try { serialized = JSON.stringify(detail) } catch { serialized = String(detail) }
     try {
       this.db
         .prepare('INSERT INTO events (at, kind, session, detail) VALUES (?, ?, ?, ?)')
-        .run(Date.now(), kind, session ?? null, JSON.stringify(detail))
+        .run(Date.now(), kind, session ?? null, serialized)
     } catch {
       this.dead = true
       this.warnOnce('telemetry: event write failed — telemetry disabled for this process')
     }
   }
 
-  /** Close the database. The long-running plugin never calls this; tests do,
-   *  because an open node:sqlite handle keeps the process alive. */
+  /** Close the database. Called on plugin unload (index.ts registers the
+   *  disposer through ctx.effect) and by tests — an open node:sqlite handle
+   *  keeps the process alive. */
   close(): void {
     try { this.db?.close() } catch { /* best effort */ }
     this.db = null

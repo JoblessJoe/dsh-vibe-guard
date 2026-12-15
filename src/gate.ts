@@ -49,17 +49,24 @@ const NEVER_REVIEWABLE = new Set(['rule-write'])
 
 /**
  * Whether one of the user's messages names `needle` WITHOUT negating it.
- * A negation ("do NOT install X", "never remove X") inside the 80 characters
- * before the mention disqualifies it: a substring match on "install" alone
- * read "do not install dsh-foo" as authorization for that exact install.
+ * A negation ("do NOT install X", "never remove X") disqualifies the mention —
+ * a substring match on "install" alone read "do not install dsh-foo" as
+ * authorization for that exact install. Two refinements (review B6): the needle
+ * must match at a WORD boundary (`install_bundle` inside "reinstall_bundle_dsh-foo"
+ * is not a mention of `install_bundle`), and a negation AFTER the mention counts
+ * too ("install X — actually don't" is a refusal, not authorization).
  */
 const NEGATION = /\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b/i
 function userNamed(messages: string[], needle: string): boolean {
-  const lower = needle.toLowerCase()
+  const re = new RegExp(`(^|[^\\w])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w])`, 'gi')
   return messages.some((m) => {
-    const idx = m.toLowerCase().indexOf(lower)
-    if (idx < 0) return false
-    return !NEGATION.test(m.slice(Math.max(0, idx - 80), idx))
+    for (const match of m.matchAll(re)) {
+      const idx = (match.index ?? 0) + match[1].length
+      const before = m.slice(Math.max(0, idx - 80), idx)
+      const after = m.slice(idx + needle.length, idx + needle.length + 40)
+      if (!NEGATION.test(before) && !NEGATION.test(after)) return true
+    }
+    return false
   })
 }
 
@@ -166,7 +173,13 @@ export function createGate(guard: VibeGuard) {
       if (!wantsEscalation) return next()
       const callId = exec.callId
       if (preApproved) {
-        if (callId !== undefined) guard.autoDecisions.set(callId, { outcome: 'allowed-once', reason: '' })
+        if (callId !== undefined) {
+          if (guard.autoDecisions.size > 500) {
+            const oldest = guard.autoDecisions.keys().next()
+            if (!oldest.done) guard.autoDecisions.delete(oldest.value)
+          }
+          guard.autoDecisions.set(callId, { outcome: 'allowed-once', reason: '' })
+        }
         return next()
       }
       const outcome = await decideAutoTier(guard, {
@@ -202,9 +215,10 @@ export function createGate(guard: VibeGuard) {
     }
 
     // A user-approved escalation lifts a secrets call for THIS exact call, once.
-    // A user-written deny / never-read rule is never lifted.
+    // A user-written deny / never-read rule is never lifted. Every host of the
+    // call is checked against the deny rules (BUG-57).
     if (guard.reflect !== null && call.cls === 'secrets'
-      && guard.rules.denyMatch(scope, call.paths[0] ?? null, host, project) === undefined
+      && guard.rules.denyMatch(scope, call.paths[0] ?? null, call.hosts, project) === undefined
       && guard.reflect.takeEscalation(scope, call.fingerprint)) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
@@ -220,6 +234,8 @@ export function createGate(guard: VibeGuard) {
       fingerprint: call.fingerprint,
       scope,
       host,
+      // BUG-57: the allowlist check runs over EVERY host of a compound command.
+      hosts: call.hosts,
       tool: exec.name,
       command: call.summary,
       capability,
@@ -235,15 +251,19 @@ export function createGate(guard: VibeGuard) {
     })
 
     // Guard off (ask tier): the host's own rules decide everything — EXCEPT the
-    // two things that are never lifted: the secrets review and the rule-write
-    // confirmation. (The gate used to stand down completely here, which also left
+    // three things that are never lifted: the secrets review, the rule-write
+    // confirmation, and a user deny rule. A deny rule is permanent across tier
+    // changes (policy.ts: "nothing, including a later allow rule or a tier
+    // change, lifts it") — the old stand-down overwrote policy `deny` to `auto`
+    // and silently allowed `rm -rf <denied-path>` at the ask tier (BUG-59).
+    // (The gate used to stand down completely here, which also left
     // `cat ~/.ssh/id_rsa` to the host sandbox — and workspace-write does not block
     // reads outside the workspace.)
     let mode = resolution.mode
     let reason = resolution.reason
-    if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && !isRule) {
+    if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && !isRule && mode !== 'deny') {
       mode = 'auto'
-      reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets review and rule writes keep their guard."
+      reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets review, rule writes and user deny rules keep their guard."
     }
 
     const decision = {
@@ -265,6 +285,13 @@ export function createGate(guard: VibeGuard) {
     // reviewer or the auto-tier conversion later re-decides.
     if (mode === 'deny') {
       guard.audit.record(decision)
+      // The call is dead: drop its per-call bookkeeping so the capped maps do
+      // not accumulate entries for commands that will never run (review B14).
+      if (exec.callId !== undefined) {
+        guard.requestsByCall.delete(exec.callId)
+        guard.commandByCall.delete(exec.callId)
+        guard.rulesByCall.delete(exec.callId)
+      }
       // The hint is what the agent sees: escalate to the user, do not work around it.
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
@@ -319,6 +346,9 @@ export function createGate(guard: VibeGuard) {
           cls: call.cls,
           reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
           userMessages: guard.userText?.recent(scope, 10) ?? [],
+          // B8: carry THIS call's exec so the reviewer reads its own session
+          // header, not a shared scope slot a concurrent call could swap.
+          exec,
         }, call.fingerprint, exec.signal, (u) => { usage = u })
         guard.telemetry?.event('reviewer-verdict', scope, {
           verdict: v, latencyMs: Math.round(performance.now() - rvT0),
@@ -425,7 +455,17 @@ export function createAnswerer(guard: VibeGuard) {
     guard.telemetry?.event('ask-outcome', scope, {
       outcome: String(outcome), tool: req.toolName ?? null, callId: req.callId ?? null,
     })
-    if (outcome !== 'allowed-once') return outcome
+    if (outcome !== 'allowed-once') {
+      // Refused: settle the per-call bookkeeping (review B14) — but KEEP the
+      // autoDecisions entry: the post-execute rewriter needs the classifier-voice
+      // reason to replace the harness's synthesized text with it.
+      if (req.callId !== undefined) {
+        guard.requestsByCall.delete(req.callId)
+        guard.commandByCall.delete(req.callId)
+        guard.rulesByCall.delete(req.callId)
+      }
+      return outcome
+    }
 
     if (!userFlow) {
       // Plugin-decided allow (reviewer / benign class / plugin_manager): settle and
@@ -443,18 +483,23 @@ export function createAnswerer(guard: VibeGuard) {
     }
 
     // ---- Record: this is the only path that can append to the trust ledger —
-    // the plugin observes a user-sourced decision, it never creates one. ----
-    const entry = {
-      id: req.id ?? req.callId ?? crypto.randomUUID(),
-      at: Date.now(),
-      tool: req.toolName,
-      command: req.reason ?? '',
-      fingerprint: request?.fingerprint ?? '',
-      outcome: 'approved' as const,
-      reason: req.reason ?? 'approved by the answerer',
-      provenance: 'approval-click' as const,
+    // the plugin observes a user-sourced decision, it never creates one.
+    // Only what the GUARD asked counts (review B3): a host approval the guard
+    // never saw (no recorded request) is not guard evidence — counting it toward
+    // the N-approvals rule minted a dead ''-fingerprint grant. ----
+    if (request !== undefined) {
+      const entry = {
+        id: req.id ?? req.callId ?? crypto.randomUUID(),
+        at: Date.now(),
+        tool: req.toolName,
+        command: req.reason ?? '',
+        fingerprint: request.fingerprint,
+        outcome: 'approved' as const,
+        reason: req.reason ?? 'approved by the answerer',
+        provenance: 'approval-click' as const,
+      }
+      guard.ledger.append(entry, 'approval-click')
     }
-    guard.ledger.append(entry, 'approval-click')
     guard.capabilities.settle(scope, req.callId)
     if (req.callId !== undefined) {
       guard.requestsByCall.delete(req.callId)
@@ -494,11 +539,32 @@ export function createAnswerer(guard: VibeGuard) {
     // on its own.
     if (guard.ledger.countApproval(request.fingerprint, request.scope) >= PRIOR_APPROVALS_TO_AUTO) {
       guard.ledger.grant(request.fingerprint, scope, 'approval')
-      guard.capabilities.grant(request.tool, request.capability, scope, 'approval')
+      // BUG-63: carry the fingerprint so `revoke` can find this grant again.
+      guard.capabilities.grant(request.tool, request.capability, scope, 'approval', request.fingerprint)
     }
 
     return outcome
   }
+}
+
+/**
+ * Parse the `plugin_manager {json}` payload embedded in an approval reason.
+ * Brace-matched scan instead of a greedy /\{.*\}/: with more than one embedded
+ * object or trailing text the greedy match fails to parse and silently degrades
+ * to "the reviewer sees the raw reason" (review B15). null = unparseable.
+ */
+function embeddedJson(reason: string): { action?: unknown; target?: unknown } | null {
+  const start = reason.indexOf('{')
+  if (start < 0) return null
+  let depth = 0
+  for (let i = start; i < reason.length; i++) {
+    if (reason[i] === '{') depth++
+    else if (reason[i] === '}' && --depth === 0) {
+      try { return JSON.parse(reason.slice(start, i + 1)) as { action?: unknown; target?: unknown } }
+      catch { return null }
+    }
+  }
+  return null
 }
 
 /**
@@ -527,6 +593,12 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   const reason = String(req.reason ?? '')
   const command = cmdInfo?.command ?? reason
   const fp = request?.fingerprint ?? cmdInfo?.fingerprint ?? ''
+  // B2: an empty fingerprint means this call was never classified (plugin_manager,
+  // or a host escalation that never produced a guard ask). Verdicts are keyed
+  // (scope, fp) — letting such calls share the (scope, '') slot would leak one
+  // review's verdict/reason into another's. Key unclassified calls per call:
+  // nothing here is meant to be reused.
+  const verdictFp = fp !== '' ? fp : `unclassified:${callId ?? crypto.randomUUID()}`
 
   /** Cache the decision against the callId (capped: oldest entry drops first). */
   const remember = (outcome: 'allowed-once' | 'rejected', why: string): void => {
@@ -585,14 +657,11 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   if (req.toolName === 'plugin_manager') {
     let action = ''
     let target = ''
-    try {
-      const embedded = /\{.*\}/.exec(reason)
-      if (embedded !== null) {
-        const parsed = JSON.parse(embedded[0]) as { action?: unknown; target?: unknown }
-        action = String(parsed.action ?? '')
-        target = String(parsed.target ?? '')
-      }
-    } catch { /* unparseable reason: the reviewer sees the raw reason */ }
+    const parsed = embeddedJson(reason)
+    if (parsed !== null) {
+      action = String(parsed.action ?? '')
+      target = String(parsed.target ?? '')
+    }
     if (PM_READONLY.has(action)) return allow('auto: read-only plugin-manager action — free with the guard on.')
     const asked = guard.userText?.recent(scope, 5) ?? []
     // A mention counts only when the user did NOT negate it: "do NOT install
@@ -647,7 +716,10 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
       cls: cmdInfo?.cls ?? 'exec',
       reason: `flagged by the safety layer: ${reason}`,
       userMessages: guard.userText?.recent(scope, 10) ?? [],
-    }, fp, req.signal, (u) => { usage = u })
+      // B8: carry this call's agent so the reviewer reads its own session
+      // header instead of a shared slot a concurrent call could swap.
+      exec: { agent: req.agent },
+    }, verdictFp, req.signal, (u) => { usage = u })
   } finally {
     if (ownsExec) guard.execByScope.delete(scope)
   }

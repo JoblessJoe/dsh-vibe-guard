@@ -8,7 +8,7 @@
  */
 
 import { SECRETS_HINT } from './reflect.ts'
-import { normalizeHost, type EffectClass } from './classifier.ts'
+import { normalizeHost, splitCommand, words, type EffectClass } from './classifier.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
 import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'
 import { NetworkGate, suggestedAlternative } from './network.ts'
@@ -66,6 +66,10 @@ export interface PolicyInput {
   fingerprint: string
   scope: string
   host: string | null
+  /** Every host the call contacts (BUG-57): the allowlist check runs over ALL
+   *  of them — a compound command must not hide an unlisted host behind an
+   *  allowed one. Falls back to `host` when not supplied. */
+  hosts?: string[]
   tool: string
   command: string
   /** The capability THIS call needs, so a grant is checked against what was granted. */
@@ -86,14 +90,49 @@ export interface PolicyInput {
   project?: string
 }
 
-/** A read-only fetch: curl/wget, no upload, non-GET verb, or file-writing output flag, output piped only into read-only filters. */
+/**
+ * A read-only fetch: curl/wget, no upload, non-GET verb, or file-writing output
+ * flag, output piped only into read-only filters.
+ *
+ * BUG-56: the check runs per `splitCommand` part. The old version split on `|`
+ * only, so `curl evil\nnc evil 4444` (or a lone `&`) read as one "fetch" and
+ * auto-passed — while the classifier itself had split the command into two.
+ * Every part must now be a plain fetch or a read-only filter.
+ */
 export function isFetchOnly(command: string): boolean {
-  const [first = '', ...rest] = command.split('|')
-  if (!/^\s*(curl|wget)\b/.test(first)) return false
-  // `-o`/`-O`/`--output` write the body to a file — that is a write, not a fetch into the context.
-  if (/(\s-d\b|--data|\s-F\b|--form|\s-T\b|--upload|--post|\s-X\s*(POST|PUT|PATCH|DELETE)|(\s|^)-o(\s|$)|--output(\s|=|$)|(\s|^)-O(\s|$)|;|&&|`|\$\(|>)/i.test(first)) return false
-  return rest.every((seg) => /^\s*(head|tail|grep|jq|wc|sort|uniq|cut)\b[^;&`$>]*$/.test(seg))
+  const { parts, opaque } = splitCommand(command)
+  if (opaque || parts.length === 0) return false
+  const [first, ...rest] = parts
+  if (!isFetchSegment(first)) return false
+  return rest.every((seg) => FILTER_SEGMENT.test(seg))
 }
+
+/** One pipe segment: a bare curl/wget with no chaining, substitution, redirect,
+ *  body/upload flag, or file-output flag (including combined short clusters). */
+function isFetchSegment(segment: string): boolean {
+  if (!/^\s*(curl|wget)\b/.test(segment)) return false
+  // Chaining, substitution, redirects: splitCommand's separators are exactly
+  // what a "fetch" must not hide, so any of them disqualifies the segment.
+  if (/[;&\n`$()<>]/.test(segment)) return false
+  for (const a of words(segment).slice(1)) {
+    if (!a.startsWith('-')) continue
+    if (a.startsWith('--')) {
+      const name = /^--([a-z0-9-]+)/i.exec(a)?.[1] ?? ''
+      if (/^(data|data-raw|data-binary|data-urlencode|data-ascii|form|form-string|upload|upload-file|post|put|output|request|request-target|head)$/.test(name)) return false
+      continue
+    }
+    // Pure short cluster: -o/-O write a file, and combined forms (-qO, -Oq)
+    // carry them — the old word-boundary check missed those.
+    if (/^-[^-=]+$/.test(a) && /[oO]/.test(a)) return false
+    if (/^-([dFT])$/.test(a)) return false // -d data, -F form, -T upload-file
+  }
+  // -X POST|PUT|PATCH|DELETE (with or without a separator: -XPOST).
+  if (/(^|\s)-X\s*(POST|PUT|PATCH|DELETE)/i.test(segment)) return false
+  return true
+}
+
+/** Pipe tails that only read: head/tail/grep/jq/wc/sort/uniq/cut, no chaining. */
+const FILTER_SEGMENT = /^\s*(head|tail|grep|jq|wc|sort|uniq|cut)\b[^;&`$\n()<>]*$/
 
 export class Policy {
   table: ClassTable
@@ -135,9 +174,10 @@ export class Policy {
       }
     }
 
-    // 2. User deny rules, permanent once written.
+    // 2. User deny rules, permanent once written. A host deny rule matches when
+    // ANY host of a compound command is its target (BUG-57).
     if (this.rules !== null) {
-      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.host, input.project)
+      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.hosts ?? input.host, input.project)
       if (deny !== undefined) {
         const reason = `deny tier: user rule "${deny.text}" (confirmed ${new Date(deny.at).toISOString()}) covers this call. A deny rule cannot be overridden by an allow rule, a grant, or a tier change.`
         return {
@@ -150,32 +190,42 @@ export class Policy {
     // 2. Network default-deny. An unlisted domain is not a grant, even if the
     //    class is set to auto. A listed domain resolves to auto — the allowlist
     //    entry is itself user-sourced evidence.
-    if (input.cls === 'network' && input.host !== null) {
-      // "pls research on the web" in the user's own latest message makes plain fetches
-      // fine for THIS turn only. Not an allowlist entry; uploads, ssh, push, installs still ask.
-      if (input.webResearch === true && isFetchOnly(input.command) && !this.network.allowed(input.scope, input.host)) {
-        const reason = `auto: you asked for web research in your latest message, so a read-only fetch of ${input.host} is allowed for this turn.`
+    if (input.cls === 'network') {
+      // BUG-57: EVERY host of a compound command is checked. The old version
+      // keyed on `host` (the first one) only, so `ssh allowed && curl evil`
+      // auto-passed behind the allowed host. A network call with no host at
+      // all (`npm install`, registry-only) falls through to the class default
+      // exactly as before — the allowlist has nothing to key on.
+      const hosts = input.hosts ?? (input.host !== null ? [input.host] : [])
+      const unlisted = hosts.filter((h) => !this.network.allowed(input.scope, h))
+      if (hosts.length === 0) {
+        // fall through: no host to check
+      } else if (unlisted.length === 0) {
+        const grant = this.network.view(input.scope).find((g) => g.domain === normalizeHost(hosts[0]))
+        const reason = `auto: domain ${hosts[0]} is on the session allowlist (granted ${new Date(grant?.grantedAt ?? 0).toISOString()} by ${grant?.source ?? 'user'}).`
+        return { mode: 'auto', reason, provenance: grant?.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
+      } else if (input.webResearch === true && isFetchOnly(input.command) && !/\bgit\s+push\b/.test(input.command)) {
+        // "pls research on the web" in the user's own latest message makes plain fetches
+        // fine for THIS turn only. Not an allowlist entry; uploads, ssh, push, installs still ask.
+        const reason = `auto: you asked for web research in your latest message, so a read-only fetch of ${hosts[0]} is allowed for this turn.`
         return { mode: 'auto', reason, provenance: 'user-instruction', displayReason: { en: reason } }
-      }
-      // Only a plain read-only FETCH (curl/wget GET, no file output) rides the
-      // "read-only fetch" auto-pass in the steer posture. Everything else network
-      // — ssh, scp, nc, git clone, uploads, push — must be on the allowlist: the
-      // old `!curl-wget → auto` branch waved ssh to any host through as a
-      // "read-only fetch".
-      if (!this.strict && !this.network.allowed(input.scope, input.host)
-        && /^\s*(curl|wget)\b/.test(input.command) && isFetchOnly(input.command)
-        && !/\bgit\s+push\b/.test(input.command)) {
-        const reason = `auto: read-only fetch of ${input.host}.`
+      } else if (!this.strict && unlisted.length === hosts.length
+        && isFetchOnly(input.command) && !/\bgit\s+push\b/.test(input.command)) {
+        // Only a plain read-only FETCH (curl/wget GET, no file output) rides the
+        // "read-only fetch" auto-pass in the steer posture, and only when EVERY
+        // host of the call is an unlisted fetch target — a command that mixes an
+        // allowlisted host with an unlisted one is not "a fetch of an allowed
+        // domain" (BUG-57). Everything else network — ssh, scp, nc, git clone,
+        // uploads, push — must be on the allowlist: the old `!curl-wget → auto`
+        // branch waved ssh to any host through as a "read-only fetch".
+        const reason = `auto: read-only fetch of ${hosts[0]}.`
         return { mode: 'auto', reason, provenance: 'class-default', displayReason: { en: reason } }
-      }
-      if (!this.network.allowed(input.scope, input.host)) {
+      } else {
         const alt = suggestedAlternative(input.command)
-        const reason = `network: ${input.host} is not on this session's domain allowlist (default-deny). Sanctioned alternative: ${alt}`
+        const names = unlisted.join(', ')
+        const reason = `network: ${names} ${unlisted.length === 1 ? 'is' : 'are'} not on this session's domain allowlist (default-deny). Sanctioned alternative: ${alt}`
         return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
       }
-      const grant = this.network.view(input.scope).find((g) => g.domain === normalizeHost(input.host))
-      const reason = `auto: domain ${input.host} is on the session allowlist (granted ${new Date(grant?.grantedAt ?? 0).toISOString()} by ${grant?.source ?? 'user'}).`
-      return { mode: 'auto', reason, provenance: grant?.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
     }
 
     // 3. Ledger: only user-sourced evidence can downgrade ask to auto.
