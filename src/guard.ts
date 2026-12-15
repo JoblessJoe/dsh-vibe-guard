@@ -108,6 +108,17 @@ export class VibeGuard {
    * drops first.
    */
   readonly commandByCall = new Map<string, { command: string; cls: string; scope: string; fingerprint: string }>()
+  /**
+   * callId → the auto-tier decision of THIS call (the gate's escalation
+   * interception or decideAutoTier), carrying the classifier-voice refusal
+   * reason (BUG-55). The ApprovalOutcome union is closed and reason-less, so
+   * the harness would otherwise synthesize "the user rejected ..." from a bare
+   * `'rejected'`; this cache is what lets the guard hand the agent ITS voice
+   * instead — via the gate's own deny (escalation path) or the post-execute
+   * rewriter (self-approving tools like plugin_manager). Capped: oldest entry
+   * drops first.
+   */
+  readonly autoDecisions = new Map<string, { outcome: 'allowed-once' | 'rejected'; reason: string }>()
 
   constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
     this.rules = rules ?? new RuleStore()

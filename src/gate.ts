@@ -38,6 +38,41 @@ export type GateDecision =
 /** Classes that bounce once for reflection instead of asking at once. */
 const SOFT = new Set(['network', 'outside-workspace', 'destructive', 'exec', 'secrets'])
 
+/** Read-only plugin-manager actions: safe to wave through with the guard on. */
+const PM_READONLY = new Set(['list_plugins', 'list_bundles', 'list_version_exemptions'])
+/** Classes the deterministic layer already judged safe: their sandbox escalation
+ *  is a formality, no reviewer round trip needed. */
+const BENIGN = new Set(['read-only', 'workspace-write'])
+/** Classes the reviewer may never decide: rule writes exist precisely so no
+ *  automated judge can wave them through. Secrets ARE reviewable (BUG-54). */
+const NEVER_REVIEWABLE = new Set(['rule-write'])
+
+/**
+ * Whether one of the user's messages names `needle` WITHOUT negating it.
+ * A negation ("do NOT install X", "never remove X") inside the 80 characters
+ * before the mention disqualifies it: a substring match on "install" alone
+ * read "do not install dsh-foo" as authorization for that exact install.
+ */
+const NEGATION = /\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b/i
+function userNamed(messages: string[], needle: string): boolean {
+  const lower = needle.toLowerCase()
+  return messages.some((m) => {
+    const idx = m.toLowerCase().indexOf(lower)
+    if (idx < 0) return false
+    return !NEGATION.test(m.slice(Math.max(0, idx - 80), idx))
+  })
+}
+
+/**
+ * The guard's own block voice (BUG-53/BUG-55): names the decider, states the
+ * user never saw the call, and forbids workarounds. Every auto-tier block the
+ * plugin can produce goes through this, so the agent never reads a classifier
+ * or policy block as a USER rejection.
+ */
+export function classifierDenyReason(decider: string, head: string): string {
+  return `Blocked by Vibe Guard (${decider}), NOT by the user — they never saw this call and no approval prompt exists in the auto tier. ${head}. Do not retry or work around it; explain to the user and ask how to proceed.`
+}
+
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
   const raw = typeof args.target === 'string' ? args.target.trim() : ''
@@ -108,6 +143,48 @@ export function createGate(guard: VibeGuard) {
       }
     }
 
+    // A sandbox-escalation retry in the auto tier is decided HERE, in the
+    // guard's voice (BUG-55). If the gate let the call through, the tool body
+    // would ask the approval channel, the answerer's auto-tier decision would
+    // come back as the reason-less `'rejected'`, and the harness would
+    // synthesize "the user rejected escalating this command ..." — text the
+    // agent reads as a human refusal although the classifier decided. Blocking
+    // at the gate keeps the decider named and never reaches that synthesis.
+    const wantsEscalation = guard.currentTier(scope) === 'auto'
+      && (isCommand || isPath)
+      && typeof args.sandbox_permissions === 'string' && (args.sandbox_permissions as string).length > 0
+    /**
+     * The `next()` exit for a call that may carry a sandbox escalation.
+     * `preApproved` is for the exits where the call is already cleared — the
+     * reviewer just allowed this exact command at the gate, a memory write
+     * (BUG-35: never blocked), or a user-approved secrets escalation: the
+     * escalation rides that decision instead of paying for a second review
+     * that could contradict it. Otherwise the auto-tier decision runs here,
+     * and a refusal becomes the gate's own deny in the classifier voice.
+     */
+    const allowOrBlockEscalation = async (preApproved = false): Promise<GateDecision> => {
+      if (!wantsEscalation) return next()
+      const callId = exec.callId
+      if (preApproved) {
+        if (callId !== undefined) guard.autoDecisions.set(callId, { outcome: 'allowed-once', reason: '' })
+        return next()
+      }
+      const outcome = await decideAutoTier(guard, {
+        toolName: exec.name,
+        ...callId !== undefined ? { callId } : {},
+        reason: `escalate sandbox to ${String(args.sandbox_permissions)}: ${String(args.justification ?? '(none)')}`,
+        agent: exec.agent,
+        ...exec.signal !== undefined ? { signal: exec.signal } : {},
+      }, scope)
+      if (outcome === 'allowed-once') return next()
+      // decideAutoTier recorded the audit row and cached the classifier-voice
+      // reason; hand it to the pipeline as the gate's own deny and consume the
+      // cache so the post-execute rewriter does not restate it.
+      const cached = callId !== undefined ? guard.autoDecisions.get(callId) : undefined
+      if (callId !== undefined) guard.autoDecisions.delete(callId)
+      return { kind: 'deny', reason: cached?.reason ?? classifierDenyReason('auto-approval classifier', 'the auto-approval classifier refused it') }
+    }
+
     // Memory writes are never blocked (BUG-35). Every resolved path lives in the
     // agent's own memory, so this passes BEFORE the class table, the deny rules
     // and the secrets tier: the guard is the wrong layer to lose knowledge at.
@@ -121,7 +198,7 @@ export function createGate(guard: VibeGuard) {
         provenance: 'class-default',
         latencyMs: performance.now() - t0,
       })
-      return next()
+      return allowOrBlockEscalation(true)
     }
 
     // A user-approved escalation lifts a secrets call for THIS exact call, once.
@@ -135,7 +212,7 @@ export function createGate(guard: VibeGuard) {
         reason: 'auto: the user approved an escalation for this exact command.', provenance: 'approval-click',
         latencyMs: performance.now() - t0,
       })
-      return next()
+      return allowOrBlockEscalation(true)
     }
 
     const resolution = guard.policy.resolve({
@@ -191,7 +268,12 @@ export function createGate(guard: VibeGuard) {
       // The hint is what the agent sees: escalate to the user, do not work around it.
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
-    if (mode === 'auto') { guard.audit.record(decision); return next() }
+    if (mode === 'auto') {
+      // With a pending escalation the FINAL outcome is not yet known — the
+      // escalation decision (decideAutoTier) records the single audit row.
+      if (!wantsEscalation) guard.audit.record(decision)
+      return allowOrBlockEscalation()
+    }
 
     // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
     // Peek, don't consume: an `ask` verdict must survive for the dedupe check below
@@ -202,7 +284,7 @@ export function createGate(guard: VibeGuard) {
         guard.reflect.takeVerdict(scope, call.fingerprint)
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
-        return next()
+        return allowOrBlockEscalation(true)
       }
       // A stored `ask` verdict falls through to the single auto-tier conversion
       // below, which blocks it in the classifier's voice (BUG-53).
@@ -246,7 +328,7 @@ export function createGate(guard: VibeGuard) {
         if (v === 'allow') {
           guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
             reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
-          return next()
+          return allowOrBlockEscalation(true)
         }
         // An `ask` verdict is stored by justify() with a TTL: a retry of the same
         // command reuses it via takeVerdict above instead of paying for a second review.
@@ -271,8 +353,8 @@ export function createGate(guard: VibeGuard) {
         : `the deterministic policy refused it (${reason})`
       guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
         reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
-      return { kind: 'deny', reason:
-        `Blocked by Vibe Guard (${reviewed ? 'auto-approval classifier' : 'deterministic policy'}), NOT by the user — they never saw this call. ${head}. Do not retry or work around it; explain to the user and ask how to proceed.` }
+      return { kind: 'deny', reason: classifierDenyReason(
+        reviewed ? 'auto-approval classifier' : 'deterministic policy', head) }
     }
 
     // ask. Record the capability the call NEEDS as a pending request — not a
@@ -327,31 +409,6 @@ export function createGate(guard: VibeGuard) {
  * user-sourced decision, it never creates one.
  */
 export function createAnswerer(guard: VibeGuard) {
-  /** Read-only plugin-manager actions: safe to wave through with the guard on. */
-  const PM_READONLY = new Set(['list_plugins', 'list_bundles', 'list_version_exemptions'])
-  /** Classes the deterministic layer already judged safe: their sandbox escalation
-   *  is a formality, no reviewer round trip needed. */
-  const BENIGN = new Set(['read-only', 'workspace-write'])
-  /** Classes the reviewer may never decide: rule writes exist precisely so no
-   *  automated judge can wave them through. Secrets ARE reviewable (BUG-54). */
-  const NEVER_REVIEWABLE = new Set(['rule-write'])
-
-  /**
-   * Whether one of the user's messages names `needle` WITHOUT negating it.
-   * A negation ("do NOT install X", "never remove X") inside the 80 characters
-   * before the mention disqualifies it: a substring match on "install" alone
-   * read "do not install dsh-foo" as authorization for that exact install.
-   */
-  const NEGATION = /\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b/i
-  function userNamed(messages: string[], needle: string): boolean {
-    const lower = needle.toLowerCase()
-    return messages.some((m) => {
-      const idx = m.toLowerCase().indexOf(lower)
-      if (idx < 0) return false
-      return !NEGATION.test(m.slice(Math.max(0, idx - 80), idx))
-    })
-  }
-
   return async function answerer(req: any, next: () => Promise<string>): Promise<string> {
     const scope = req.agent?.session?.id ?? 'session:anonymous'
     const request = guard.requestsByCall.get(req.callId)
@@ -362,7 +419,7 @@ export function createAnswerer(guard: VibeGuard) {
     // decided here with ZERO prompts.
     const userFlow = guard.currentTier(scope) !== 'auto'
       || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined))
-    const outcome = userFlow ? await next() : await decideAutoTier(req, scope)
+    const outcome = userFlow ? await next() : await decideAutoTier(guard, req, scope)
     // Telemetry: the final resolution of every ask — user click (ask tier) or
     // plugin decision (auto tier). Pairs with the gate's `ask` decision row.
     guard.telemetry?.event('ask-outcome', scope, {
@@ -380,6 +437,7 @@ export function createAnswerer(guard: VibeGuard) {
         guard.requestsByCall.delete(req.callId)
         guard.commandByCall.delete(req.callId)
         guard.rulesByCall.delete(req.callId)
+        guard.autoDecisions.delete(req.callId)
       }
       return outcome
     }
@@ -441,111 +499,189 @@ export function createAnswerer(guard: VibeGuard) {
 
     return outcome
   }
+}
 
+/**
+ * Auto tier: ZERO prompts, like Claude Code auto mode. Every approval request is
+ * decided here; the UI terminal is never reached. The deterministic layer already
+ * judged the call; the reviewer model judges what is left; what nobody vouches
+ * for is rejected outright — IN THE GUARD'S VOICE (BUG-53/BUG-55): the
+ * ApprovalOutcome is a closed, reason-less union, so a bare `'rejected'` makes
+ * the harness synthesize "the user rejected ..." even though the classifier
+ * decided. Every refusal therefore carries the classifier-voice reason, cached
+ * against the callId so the gate (escalation interception) or the post-execute
+ * rewriter (self-approving tools like plugin_manager) can hand it to the agent
+ * instead of the harness text.
+ */
+export async function decideAutoTier(guard: VibeGuard, req: any, scope: string): Promise<string> {
+  const callId = req.callId
+  // The gate already decided this exact call (escalation interception or a
+  // pre-approved exit): reuse the decision — never a second review that could
+  // contradict the first, never a second model call.
+  if (callId !== undefined) {
+    const prior = guard.autoDecisions.get(callId)
+    if (prior !== undefined) return prior.outcome
+  }
+  const request = guard.requestsByCall.get(callId)
+  const cmdInfo = callId !== undefined ? guard.commandByCall.get(callId) : undefined
+  const reason = String(req.reason ?? '')
+  const command = cmdInfo?.command ?? reason
+  const fp = request?.fingerprint ?? cmdInfo?.fingerprint ?? ''
+
+  /** Cache the decision against the callId (capped: oldest entry drops first). */
+  const remember = (outcome: 'allowed-once' | 'rejected', why: string): void => {
+    if (callId === undefined) return
+    if (guard.autoDecisions.size > 500) {
+      const oldest = guard.autoDecisions.keys().next()
+      if (!oldest.done) guard.autoDecisions.delete(oldest.value)
+    }
+    guard.autoDecisions.set(callId, { outcome, reason: why })
+  }
   /**
-   * Auto tier: ZERO prompts, like Claude Code auto mode. Every approval request is
-   * decided here; the UI terminal is never reached. The deterministic layer already
-   * judged the call; the reviewer model judges what is left; what nobody vouches
-   * for is rejected outright — the tool call throws back to the agent, which must
-   * tell the user and reason about what to do instead.
+   * Refuse in the guard's voice: one audit row plus one cached reason the gate
+   * or the post-execute rewriter hands to the agent — never the harness's
+   * reason-less "the user rejected ..." text.
    */
-  async function decideAutoTier(req: any, scope: string): Promise<string> {
-    const request = guard.requestsByCall.get(req.callId)
-    const cmdInfo = req.callId !== undefined ? guard.commandByCall.get(req.callId) : undefined
-    const reason = String(req.reason ?? '')
-    const command = cmdInfo?.command ?? reason
-
-    // The host's plugin_manager escalates on EVERY action (packages/boot/
-    // plugin-manager/src/tools.ts), even a read-only list. Read-only actions are
-    // free; mutating actions are free when the user's own messages name them (the
-    // tool spec requires explicit consent for installs); everything else goes to
-    // the reviewer below. The request carries no arguments — only the reason,
-    // which embeds `plugin_manager {json}` — so the action is parsed out of it.
-    if (req.toolName === 'plugin_manager') {
-      let action = ''
-      let target = ''
-      try {
-        const embedded = /\{.*\}/.exec(reason)
-        if (embedded !== null) {
-          const parsed = JSON.parse(embedded[0]) as { action?: unknown; target?: unknown }
-          action = String(parsed.action ?? '')
-          target = String(parsed.target ?? '')
-        }
-      } catch { /* unparseable reason: the reviewer sees the raw reason */ }
-      if (PM_READONLY.has(action)) return 'allowed-once'
-      const asked = guard.userText?.recent(scope, 5) ?? []
-      // A mention counts only when the user did NOT negate it: "do NOT install
-      // dsh-foo" must not read as authorization for `install_bundle dsh-foo`.
-      const named = (target !== '' && userNamed(asked, target))
-        || (action !== '' && userNamed(asked, action))
-      if (named) return 'allowed-once'
-    }
-
-    // The deterministic floor (BUG-54): only the never-reviewable classes are
-    // blocked without consulting the reviewer. Catastrophic commands are NOT a
-    // hard block any more — they go to the LLM, which judges them like everything
-    // else. A user deny rule (checked above) still wins.
-    if (cmdInfo !== undefined && NEVER_REVIEWABLE.has(cmdInfo.cls)) return 'rejected'
-    // The deterministic layer already judged this call safe (e.g. a read-only
-    // command whose sandbox escalation is a formality): let it through.
-    if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls)) return 'allowed-once'
-    // Configured reviewer scope: the reviewer only approves the effect classes the
-    // user enabled; anything else is blocked without a review (fail closed).
-    if (guard.autoReview !== null && cmdInfo !== undefined && !guard.autoReview.classes.has(cmdInfo.cls)) {
-      return 'rejected'
-    }
-
-    // The gate already reviewed this exact call and stored `ask`: block without
-    // paying for a second review.
-    const fp = request?.fingerprint ?? cmdInfo?.fingerprint ?? ''
-    if (fp !== '' && guard.reflect !== null && guard.reflect.peekVerdict(scope, fp) === 'ask') {
-      return 'rejected'
-    }
-
-    // Backstop: reviewer disabled, route broken, or runaway session — block
-    // outright. There is no prompt to fall back to in the auto tier.
-    if (guard.autoReview === null || guard.autoReview.enabled !== true
-      || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)) return 'rejected'
-
-    // The reviewer decides. It sees ONLY the user's typed messages and this bare
-    // call — never the agent's prose or tool outputs (reasoning-blind: measured
-    // to degrade judgment). The agent's justification travels only as an untrusted
-    // label inside the flagged reason.
-    let verdict
-    const rvT0 = performance.now()
-    const ownsExec = !guard.execByScope.has(scope)
-    if (ownsExec) guard.execByScope.set(scope, { agent: req.agent })
-    let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
-    try {
-      verdict = await guard.reflect.justify({
-        scope,
-        command,
-        cls: cmdInfo?.cls ?? 'exec',
-        reason: `flagged by the safety layer: ${reason}`,
-        userMessages: guard.userText?.recent(scope, 10) ?? [],
-      }, fp, req.signal, (u) => { usage = u })
-    } finally {
-      if (ownsExec) guard.execByScope.delete(scope)
-    }
-    guard.telemetry?.event('reviewer-verdict', scope, {
-      verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
-      cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
-      tokens: usage,
+  const reject = (decider: string, head: string): string => {
+    const full = reason.startsWith('escalate sandbox to')
+      ? `${head} (this was a sandbox-escalation retry)` : head
+    guard.audit.record({
+      id: callId ?? crypto.randomUUID(), at: Date.now(), session: scope,
+      tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
+      cls: (cmdInfo?.cls ?? 'exec') as any, outcome: 'deny',
+      reason: `blocked: ${full} — not a user decision; the user never saw this call.`,
+      provenance: decider === 'auto-approval classifier' ? 'reviewer' : 'class-default',
     })
-
-    if (verdict === 'allow') {
-      // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
-      // rule or escalation. The ledger stays user-sourced.
-      guard.audit.record({
-        id: req.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: req.toolName,
-        command, fingerprint: fp, cls: (cmdInfo?.cls ?? 'exec') as any, outcome: 'auto',
-        reason: "auto: the approval reviewer allowed it — the auto tier never prompts.",
-        provenance: 'reviewer',
-      })
-      return 'allowed-once'
-    }
-    // `ask` or any failure: rejected outright. The agent is told it cannot run
-    // this tool and must explain to the user instead of working around it.
+    remember('rejected', classifierDenyReason(decider, full))
     return 'rejected'
+  }
+  /**
+   * Allow in the guard's voice: one audit row plus the cached decision. Every
+   * decideAutoTier decision records EXACTLY one audit row (the gate defers its
+   * own row when an escalation is pending), so the log keeps the one-row-per-
+   * call invariant with the FINAL outcome.
+   */
+  const allow = (why: string, provenance: 'class-default' | 'reviewer' = 'class-default'): string => {
+    guard.audit.record({
+      id: callId ?? crypto.randomUUID(), at: Date.now(), session: scope,
+      tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
+      cls: (cmdInfo?.cls ?? 'exec') as any, outcome: 'auto', reason: why, provenance,
+    })
+    remember('allowed-once', '')
+    return 'allowed-once'
+  }
+  /** The classifier's refusal head, quoting its one-sentence reason when given. */
+  const classifierHead = (): string => {
+    const why = guard.reflect !== null ? guard.reflect.peekReason(scope, fp) : null
+    return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it'
+  }
+
+  // The host's plugin_manager escalates on EVERY action (packages/boot/
+  // plugin-manager/src/tools.ts), even a read-only list. Read-only actions are
+  // free; mutating actions are free when the user's own messages name them (the
+  // tool spec requires explicit consent for installs); everything else goes to
+  // the reviewer below. The request carries no arguments — only the reason,
+  // which embeds `plugin_manager {json}` — so the action is parsed out of it.
+  if (req.toolName === 'plugin_manager') {
+    let action = ''
+    let target = ''
+    try {
+      const embedded = /\{.*\}/.exec(reason)
+      if (embedded !== null) {
+        const parsed = JSON.parse(embedded[0]) as { action?: unknown; target?: unknown }
+        action = String(parsed.action ?? '')
+        target = String(parsed.target ?? '')
+      }
+    } catch { /* unparseable reason: the reviewer sees the raw reason */ }
+    if (PM_READONLY.has(action)) return allow('auto: read-only plugin-manager action — free with the guard on.')
+    const asked = guard.userText?.recent(scope, 5) ?? []
+    // A mention counts only when the user did NOT negate it: "do NOT install
+    // dsh-foo" must not read as authorization for `install_bundle dsh-foo`.
+    const named = (target !== '' && userNamed(asked, target))
+      || (action !== '' && userNamed(asked, action))
+    if (named) return allow('auto: the user named this plugin action in their own messages.')
+  }
+
+  // The deterministic floor (BUG-54): only the never-reviewable classes are
+  // blocked without consulting the reviewer. Catastrophic commands are NOT a
+  // hard block any more — they go to the LLM, which judges them like everything
+  // else. A user deny rule (checked above) still wins.
+  if (cmdInfo !== undefined && NEVER_REVIEWABLE.has(cmdInfo.cls)) {
+    return reject('deterministic policy', `the deterministic policy refused it (a ${cmdInfo.cls} call is never reviewable)`)
+  }
+  // The deterministic layer already judged this call safe (e.g. a read-only
+  // command whose sandbox escalation is a formality): let it through.
+  if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls)) return allow('auto: the deterministic layer judged this class safe; the escalation is a formality.')
+  // Configured reviewer scope: the reviewer only approves the effect classes the
+  // user enabled; anything else is blocked without a review (fail closed).
+  if (guard.autoReview !== null && cmdInfo !== undefined && !guard.autoReview.classes.has(cmdInfo.cls)) {
+    return reject('deterministic policy', `the deterministic policy refused it (class "${cmdInfo.cls}" is outside the reviewer's configured scope — fail closed)`)
+  }
+
+  // The gate already reviewed this exact call and stored `ask`: block without
+  // paying for a second review.
+  if (fp !== '' && guard.reflect !== null && guard.reflect.peekVerdict(scope, fp) === 'ask') {
+    return reject('auto-approval classifier', classifierHead())
+  }
+
+  // Backstop: reviewer disabled, route broken, or runaway session — block
+  // outright. There is no prompt to fall back to in the auto tier.
+  if (guard.autoReview === null || guard.autoReview.enabled !== true
+    || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)) {
+    return reject('deterministic policy', 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
+  }
+
+  // The reviewer decides. It sees ONLY the user's typed messages and this bare
+  // call — never the agent's prose or tool outputs (reasoning-blind: measured
+  // to degrade judgment). The agent's justification travels only as an untrusted
+  // label inside the flagged reason.
+  let verdict
+  const rvT0 = performance.now()
+  const ownsExec = !guard.execByScope.has(scope)
+  if (ownsExec) guard.execByScope.set(scope, { agent: req.agent })
+  let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
+  try {
+    verdict = await guard.reflect.justify({
+      scope,
+      command,
+      cls: cmdInfo?.cls ?? 'exec',
+      reason: `flagged by the safety layer: ${reason}`,
+      userMessages: guard.userText?.recent(scope, 10) ?? [],
+    }, fp, req.signal, (u) => { usage = u })
+  } finally {
+    if (ownsExec) guard.execByScope.delete(scope)
+  }
+  guard.telemetry?.event('reviewer-verdict', scope, {
+    verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
+    cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
+    tokens: usage,
+  })
+
+  if (verdict === 'allow') {
+    // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
+    // rule or escalation. The ledger stays user-sourced. allow() records the
+    // single audit row with the reviewer provenance.
+    return allow('auto: the approval reviewer allowed it — the auto tier never prompts.', 'reviewer')
+  }
+  // `ask` or any failure: refused in the classifier's voice — the agent hears
+  // WHY from the model that decided, and never blames the user (BUG-53/BUG-55).
+  return reject('auto-approval classifier', classifierHead())
+}
+
+/**
+ * The post-execute voice rewriter (BUG-55). When the plugin's auto-tier
+ * decision refused a call that reached the harness's approval synthesis — a
+ * self-approving tool like plugin_manager, where the gate never saw an ask —
+ * the harness would tell the agent "the user rejected tool X" although the
+ * classifier decided. Replace that text with the classifier's own voice, once.
+ */
+export function createDenialRewriter(guard: VibeGuard) {
+  return async function rewriter(exec: any, result: any, next: () => Promise<any>): Promise<any> {
+    const callId = exec?.callId
+    if (callId === undefined) return next()
+    const entry = guard.autoDecisions.get(callId)
+    if (entry === undefined || entry.outcome !== 'rejected' || result?.isError !== true) return next()
+    guard.autoDecisions.delete(callId)
+    return { kind: 'block', feedback: [{ type: 'text', text: entry.reason }] }
   }
 }

@@ -29,7 +29,7 @@ import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
 import { VibeGuard, capabilitiesForTool, statusScope, type VibeGuardView } from './guard.ts'
 import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { createGate, createAnswerer } from './gate.ts'
+import { createGate, createAnswerer, createDenialRewriter } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
@@ -147,7 +147,9 @@ The rulesheet is editable by the user at any time, in their profile config (auto
 - Keep proposed rules short, one line, imperative, and generic — the classifier sees only the bare command and the user's messages, not this guide.
 - Never edit the rulesheet from agent prose alone; a rule is written only through a confirmed call.
 
-The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.`
+The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.
+
+Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.`
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
@@ -275,6 +277,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     } catch { return true }
   }
   ctx.on('tools/pre-execute', createGate(core))
+  // 1a. The voice rewriter (BUG-55): when the auto tier refused a call whose
+  //     approval the harness synthesized ("the user rejected tool X" — the
+  //     ApprovalOutcome union is reason-less), replace that text with the
+  //     classifier's own refusal, once.
+  ctx.on('tools/post-execute', createDenialRewriter(core))
 
   // 1b. Tell the agent the rulesheet exists and how to change it. Without this the
   //     agent never learns that standing rules exist, that the user can edit them at
@@ -449,6 +456,6 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
 }
 
 export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView, AutoReviewConfig }
-export { createGate, createAnswerer } from './gate.ts'
+export { createGate, createAnswerer, createDenialRewriter } from './gate.ts'
 export { resolvePath } from './classifier.ts'
 export { VibeGuard } from './guard.ts'
