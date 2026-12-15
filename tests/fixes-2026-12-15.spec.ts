@@ -198,6 +198,34 @@ test('BUG-67: an unparseable command is reviewed, not deterministically denied',
   assert.match(String(d2.reason), /auto-approval classifier/, 'the block names the decider, not the user')
 })
 
+// --- BUG-68: literal escapes, arithmetic and comments are not "unparseable" --
+test('BUG-68: escaped \\$, $((...)) arithmetic and # comments stay parseable', () => {
+  const opaqueOf = (c: string) => classify('bash', { command: c }, WORKSPACE, resolvePath).opaque
+  // Escaped literals: bash prints them verbatim, no expansion happens.
+  assert.equal(opaqueOf('echo "cost \\$5"'), false, 'escaped \\$ inside double quotes is a literal')
+  assert.equal(opaqueOf('echo \\$5'), false, 'escaped \\$ outside quotes is a literal')
+  assert.equal(opaqueOf('echo "backtick \\` here"'), false, 'escaped backtick is a literal')
+  // ...but an escaped backslash before a REAL variable is an expansion.
+  assert.equal(opaqueOf('echo \\\\$x'), true, '\\\\$ is a real expansion, stays opaque')
+  // Inert arithmetic is not a substitution; a $ or $(...) INSIDE it is.
+  assert.equal(opaqueOf('echo $((1+2))'), false, 'arithmetic expansion is pure math')
+  assert.equal(opaqueOf('echo "$((1+1))"'), false, 'arithmetic inside double quotes too')
+  assert.equal(opaqueOf('echo $(($x+1))'), true, 'a variable reference inside $(()) expands')
+  assert.equal(opaqueOf('echo $(( $(whoami) ))'), true, 'command substitution inside $(()) runs')
+  // Word-leading # is a comment: the rest of the line is data, not code.
+  assert.equal(opaqueOf('ls # $HOME note'), false, 'a comment body is not scanned as code')
+  assert.equal(opaqueOf('git commit -m "msg" # $note'), false)
+  assert.equal(opaqueOf('echo foo#bar'), false, 'word-internal # is literal, no $ involved')
+  // Real expansions and dangerous shapes stay conservative.
+  assert.equal(opaqueOf('echo $HOME'), true, 'a real variable stays opaque')
+  assert.equal(opaqueOf('rm -rf $HOME'), true)
+  assert.equal(opaqueOf('bash -c "rm -rf /"'), true)
+  // A comment-only command does nothing — provably, not "unparseable".
+  const only = classify('bash', { command: '# just a comment' }, WORKSPACE, resolvePath)
+  assert.equal(only.opaque, false)
+  assert.equal(only.cls, 'read-only')
+})
+
 // --- isFetchOnly keeps rejecting the upload/data paths ----------------------
 test('isFetchOnly: uploads and data-flagged curls are not fetch-only', () => {
   assert.ok(isFetchOnly('curl http://example.com/data.json'))

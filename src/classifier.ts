@@ -181,6 +181,36 @@ function isExitStatus2(command: string, i: number): boolean {
 }
 
 /**
+ * True when `command[i]` is escaped by an ODD run of backslashes: `\$` and
+ * `` \` `` are literal characters in bash, not expansion (BUG-68). `\\$` —
+ * an escaped backslash FOLLOWED by a dollar — is a real expansion and stays
+ * opaque, which the odd/even count captures.
+ */
+function isEscaped(command: string, i: number): boolean {
+  let n = 0
+  for (let j = i - 1; j >= 0 && command[j] === '\\'; j--) n++
+  return n % 2 === 1
+}
+
+/**
+ * Skip an arithmetic expansion `$((...))`: pure math, no execution, no
+ * expansion (BUG-68). Returns the index AFTER the closing `))`, or -1 when
+ * the expansion is unterminated. The caller appends the skipped text so the
+ * word survives intact for path/operand analysis.
+ */
+function skipArithmetic(command: string, i: number): number {
+  if (command[i] !== '$' || command[i + 1] !== '(' || command[i + 2] !== '(' || isEscaped(command, i)) return -2 // not an arithmetic expansion
+  const close = command.indexOf('))', i + 3)
+  if (close === -1) return -1
+  const body = command.slice(i + 3, close)
+  // Bash runs command substitution INSIDE `$((...))` (`echo $(( $(whoami) ))`
+  // executes), and `$x` references expand too — anything with a `$` or a
+  // backtick inside is not provably inert (BUG-68).
+  if (/[$`]/.test(body)) return -2
+  return close + 2
+}
+
+/**
  * Split a command string into subcommands. Returns one opaque unit when the
  * string contains constructs the parser cannot resolve safely.
  *
@@ -201,11 +231,26 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
     const ch = command[i]
     if (quote !== null) {
       if (ch === quote) quote = null
-      else if (quote === '"' && ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`')) opaque = true
+      else if (quote === '"' && !isEscaped(command, i)) {
+        // `$((...))` inside double quotes is arithmetic, not substitution (BUG-68).
+        const arith = skipArithmetic(command, i)
+        if (arith !== -2) {
+          if (arith === -1) opaque = true // unterminated arithmetic expansion
+          else { current += command.slice(i, arith); i = arith - 1; continue }
+        } else if ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`') opaque = true
+      }
       current += ch
       continue
     }
     if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+    // A word-leading `#` outside quotes starts a comment: the rest of the line
+    // is data, not code (BUG-68). Bash only treats a word-INITIAL `#` as a
+    // comment, so `foo#bar` keeps its `#`.
+    if (ch === '#' && (i === 0 || /\s/.test(command[i - 1]))) {
+      const nl = command.indexOf('\n', i)
+      i = nl === -1 ? command.length : nl - 1 // the newline still acts as a separator
+      continue
+    }
     // Heredoc introducer: `<<`, `<<-`, with a quoted or bare delimiter.
     if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
       const m = /^<<-?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<]+))/.exec(command.slice(i))
@@ -234,7 +279,18 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
         continue
       }
     }
-    if ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`') { opaque = true; current += ch; continue }
+    // `$((...))` is pure arithmetic — no execution, no expansion (BUG-68).
+    const arith = skipArithmetic(command, i)
+    if (arith !== -2) {
+      if (arith === -1) { opaque = true; current += ch; continue } // unterminated
+      current += command.slice(i, arith)
+      i = arith - 1
+      continue
+    }
+    // `\$` and `` \` `` are literal characters; an odd backslash run is what
+    // makes them literal (BUG-68). `\\$` — escaped backslash, real expansion —
+    // still sets opaque.
+    if (!isEscaped(command, i) && ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`')) { opaque = true; current += ch; continue }
     if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
       const next = command[i + 1] ?? ''
       const prev = command[i - 1] ?? ''
@@ -250,7 +306,13 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
   }
   if (current.trim() !== '') parts.push(current.trim())
   if (quote !== null) opaque = true // an unterminated quote: the parser cannot read the rest
-  if (parts.length === 0) return { parts: [command.trim()], opaque: true }
+  if (parts.length === 0) {
+    if (command.trim() === '') return { parts: [command], opaque: true }
+    // A command that is only comments and whitespace does nothing, and that is
+    // provable — not an unparseable unit (BUG-68).
+    if (/^\s*(?:#[^\n]*\n?)+\s*$/.test(command)) return { parts: [], opaque: false }
+    return { parts: [command.trim()], opaque: true }
+  }
   return { parts, opaque }
 }
 
