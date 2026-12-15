@@ -183,6 +183,13 @@ function isExitStatus2(command: string, i: number): boolean {
 /**
  * Split a command string into subcommands. Returns one opaque unit when the
  * string contains constructs the parser cannot resolve safely.
+ *
+ * Heredocs (BUG-66): `<< 'EOF' … EOF` passes its body as literal DATA to the
+ * command's stdin, so the body is skipped without being scanned as code — a
+ * markdown snippet full of backticks and `$` must not turn `cat >> notes.md`
+ * into an unparseable ask. Two exceptions stay opaque: an UNQUOTED delimiter
+ * (bash expands `$VAR`/`$(...)` inside the body, so it can run code) and a
+ * heredoc feeding an interpreter (`bash << 'EOF'` — the body IS the program).
  */
 export function splitCommand(command: string): { parts: string[]; opaque: boolean } {
   const parts: string[] = []
@@ -199,6 +206,34 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
       continue
     }
     if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+    // Heredoc introducer: `<<`, `<<-`, with a quoted or bare delimiter.
+    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
+      const m = /^<<-?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<]+))/.exec(command.slice(i))
+      if (m !== null) {
+        const delim = m[1] ?? m[2] ?? m[3] ?? ''
+        const quoted = m[1] !== undefined || m[2] !== undefined
+        const cmdWord = current.trim().split(/\s+/)[0] ?? ''
+        if (!quoted || INTERPRETERS.has(cmdWord)) opaque = true
+        // Skip the body: from the next newline through the delimiter line.
+        const nl = command.indexOf('\n', i + m[0].length)
+        if (nl === -1) { i = command.length; continue } // unterminated: nothing readable left
+        let lineStart = nl + 1
+        let end = -1
+        while (lineStart <= command.length) {
+          const lineEnd = command.indexOf('\n', lineStart)
+          const line = command.slice(lineStart, lineEnd === -1 ? command.length : lineEnd)
+          if (line.trim() === delim) { end = lineEnd; break }
+          if (lineEnd === -1) break
+          lineStart = lineEnd + 1
+        }
+        // The operator, delimiter and body are dropped from the part; the part
+        // ends where the heredoc ended (its effect is the command + redirects).
+        // `end - 1` leaves the delimiter's trailing newline to the separator
+        // branch, so a command after the heredoc starts its own part.
+        i = end === -1 ? command.length : end - 1
+        continue
+      }
+    }
     if ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`') { opaque = true; current += ch; continue }
     if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
       const next = command[i + 1] ?? ''
