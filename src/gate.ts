@@ -682,11 +682,13 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     return reject('deterministic policy', `the deterministic policy refused it (a ${cmdInfo.cls} call is never reviewable)`)
   }
   // The deterministic layer already judged this call safe (e.g. a read-only
-  // command whose sandbox escalation is a formality): let it through.
-  if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls)) return allow('auto: the deterministic layer judged this class safe; the escalation is a formality.')
+  // command whose sandbox escalation is a formality): let it through. NOT for an
+  // opaque call — unparseable is not "judged safe" (BUG-67); the reviewer decides.
+  if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls) && cmdInfo.opaque !== true) return allow('auto: the deterministic layer judged this class safe; the escalation is a formality.')
   // Configured reviewer scope: the reviewer only approves the effect classes the
-  // user enabled; anything else is blocked without a review (fail closed).
-  if (guard.autoReview !== null && cmdInfo !== undefined && !guard.autoReview.classes.has(cmdInfo.cls)) {
+  // user enabled; anything else is blocked without a review (fail closed). An
+  // opaque call is the exception — it reaches the reviewer at any class (BUG-67).
+  if (guard.autoReview !== null && cmdInfo !== undefined && cmdInfo.opaque !== true && !guard.autoReview.classes.has(cmdInfo.cls)) {
     return reject('deterministic policy', `the deterministic policy refused it (class "${cmdInfo.cls}" is outside the reviewer's configured scope — fail closed)`)
   }
 
