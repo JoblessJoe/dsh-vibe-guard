@@ -63,7 +63,9 @@ export interface AutoReviewConfig {
   /** Optional route override; omit to review on the session's own model. */
   provider?: string
   model?: string
-  /** Abort the review after this long, then fail closed to ask. Default 15s. */
+  /** Abort the review after this long, then fail closed to ask. Default 30s
+   *  (was 15s: telemetry showed 9 fail-closed timeouts and a p99 right at the
+   *  old cap — the local model can take >15s on a long prompt). */
   timeoutMs?: number
   /** Which effect classes consult the reviewer. Default: the SOFT trio. */
   classes?: string[]
@@ -220,7 +222,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   }
   const reviewProvider = autoReviewCfg.provider
   const reviewModel = autoReviewCfg.model
-  const reviewTimeoutMs = autoReviewCfg.timeoutMs ?? 15_000
+  const reviewTimeoutMs = autoReviewCfg.timeoutMs ?? 30_000
   // The rulesheet: the user's standing rules merged over the built-in ones. The
   // built-ins are ALWAYS present — config cannot remove them, only add (BUG-60).
   const rulesheet = mergedRulesheet(autoReviewCfg.rulesheet ?? {})
@@ -294,6 +296,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       const session = (ctx as any).sessions?.get?.(sessionId)
       return ((session ? sp.overrideOf(session) : null) ?? sp.defaultMode) === 'workspace-write'
     } catch { return true }
+  }
+  // Subagent lineage (Jo, 2026-12-17): the gate walks `header.parentSession`
+  // up to the closest ancestor that has user messages, so a subagent's blocked
+  // call is reviewed against the user's actual task instead of being judged
+  // blind ("no user request is visible" — 14 false blocks in one week).
+  core.sessionById = (sessionId) => {
+    try { return (ctx as any).sessions?.get?.(sessionId) } catch { return undefined }
   }
   ctx.on('tools/pre-execute', createGate(core))
   // 1a. The voice rewriter (BUG-55): when the auto tier refused a call whose
