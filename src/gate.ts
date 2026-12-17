@@ -25,8 +25,44 @@ export interface GateExec {
   name: string
   callId?: string
   arguments: unknown
-  agent?: { session?: { id?: string; header?: { cwd?: string }; requestHeader?: () => unknown } }
+  agent?: { session?: { id?: string; header?: { cwd?: string; parentSession?: string }; requestHeader?: () => unknown } }
   signal?: AbortSignal
+}
+
+/**
+ * The user's typed messages for a review, following subagent lineage (Jo,
+ * 2026-12-17). A subagent session has NO user messages of its own — the user
+ * never talks to it — so the reviewer's only authority was the agent's own
+ * untrusted claims and it blocked task work ("no user request is visible";
+ * 14 false blocks in one week of telemetry). The harness records the creating
+ * session in `header.parentSession`, so walk that chain and use the closest
+ * ancestor's user text, labeled as task context. Only user-sourced text ever
+ * reaches the reviewer (the tracker filters), so the trust rule holds: agent
+ * prose and tool outputs are still never shown.
+ */
+export function userMessagesFor(
+  guard: VibeGuard,
+  sessionId: string,
+  session: { header?: { parentSession?: string } } | undefined,
+  limit = 10,
+): { userMessages: string[]; taskContext: boolean } {
+  const direct = guard.userText?.recent(sessionId, limit) ?? []
+  if (direct.length > 0 || session === undefined || session.header?.parentSession === undefined) {
+    return { userMessages: direct, taskContext: false }
+  }
+  let cursor: { header?: { parentSession?: string } } | undefined = session
+  const seen = new Set<string>([sessionId])
+  while (cursor !== undefined && cursor.header?.parentSession !== undefined) {
+    const parent = cursor.header.parentSession
+    if (seen.has(parent)) break
+    seen.add(parent)
+    const messages = guard.userText?.recent(parent, limit) ?? []
+    if (messages.length > 0) return { userMessages: messages, taskContext: true }
+    try {
+      cursor = guard.sessionById?.(parent)
+    } catch { cursor = undefined }
+  }
+  return { userMessages: direct, taskContext: false }
 }
 
 export type GateDecision =
@@ -348,7 +384,9 @@ export function createGate(guard: VibeGuard) {
           command: commandText,
           cls: call.cls,
           reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
-          userMessages: guard.userText?.recent(scope, 10) ?? [],
+          // Subagent sessions have no user messages of their own; the reviewer
+          // follows the parent chain instead (Jo, 2026-12-17).
+          ...userMessagesFor(guard, scope, session),
           // B8: carry THIS call's exec so the reviewer reads its own session
           // header, not a shared scope slot a concurrent call could swap.
           exec,
@@ -720,7 +758,9 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
       command,
       cls: cmdInfo?.cls ?? 'exec',
       reason: `flagged by the safety layer: ${reason}`,
-      userMessages: guard.userText?.recent(scope, 10) ?? [],
+      // Subagent sessions have no user messages of their own; the reviewer
+      // follows the parent chain instead (Jo, 2026-12-17).
+      ...userMessagesFor(guard, scope, req.agent?.session),
       // B8: carry this call's agent so the reviewer reads its own session
       // header instead of a shared slot a concurrent call could swap.
       exec: { agent: req.agent },

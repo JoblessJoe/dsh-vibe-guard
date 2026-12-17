@@ -95,6 +95,8 @@ export class VibeGuard {
   readonly execByScope = new Map<string, any>()
   /** True while the host sandbox is the Vibe Guard preset (workspace-write). Any other pick (full access, read-only) is the user's own, so the guard stands down. */
   hostIsPreset: (sessionId: string) => boolean = () => true
+  /** Session lookup by id, for following subagent lineage to the parent's user messages (Jo, 2026-12-17). Unset = no lineage walk. */
+  sessionById: ((sessionId: string) => { header?: { parentSession?: string } } | undefined) | null = null
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
   readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string }>()
