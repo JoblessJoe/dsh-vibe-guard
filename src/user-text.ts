@@ -27,6 +27,52 @@ function textOf(content: unknown): string {
 /** How many recent user messages are kept per session. */
 const KEEP = 50
 
+/**
+ * The user's own words arrive under two source kinds (BUG-69):
+ *  - `user` — typed into the composer;
+ *  - `user-question-reply` — the answer to an `ask_user_question` the agent asked.
+ *    The harness relays that answer as a `user/message` whose content is a JSON
+ *    blob `{kind:'answer_to_pending_question', questions:[...], answers:[...]}`.
+ *    The old tracker kept only `kind === 'user'`, so an explicit chat approval
+ *    ("pls you do the drop table") was invisible to the reviewer, which then
+ *    refused the call as "the user never asked" — a block the user had already
+ *    overruled. Question replies ARE the user deciding; they count as authority.
+ */
+const USER_SOURCES = new Set(['user', 'user-question-reply'])
+
+/** Flatten a `user-question-reply` payload to the user's readable answer.
+ *  The question text is agent-authored, so it is labelled as context; only the
+ *  answer itself is the user's words. Unparseable payloads fall back to the raw
+ *  text rather than dropping the user's answer. */
+function questionReplyText(content: unknown): string {
+  const raw = textOf(content)
+  if (raw === '') return ''
+  let parsed: { kind?: unknown; questions?: unknown; answers?: unknown }
+  try { parsed = JSON.parse(raw) } catch { return raw }
+  if (parsed?.kind !== 'answer_to_pending_question' || !Array.isArray(parsed.answers)) return raw
+  const questions = new Map<string, unknown>()
+  if (Array.isArray(parsed.questions)) {
+    for (const q of parsed.questions as Array<Record<string, unknown>>) {
+      if (typeof q?.id === 'string') questions.set(q.id, q)
+    }
+  }
+  const lines: string[] = []
+  for (const a of parsed.answers as Array<Record<string, unknown>>) {
+    const custom = typeof a?.custom === 'string' ? a.custom.trim() : ''
+    const selected = Array.isArray(a?.selected)
+      ? (a.selected as unknown[]).filter((s): s is string => typeof s === 'string').join(', ')
+      : ''
+    const answer = custom !== '' ? custom : selected
+    if (answer === '') continue
+    const q = questions.get(String(a?.id ?? '')) as { question?: unknown } | undefined
+    const qText = typeof q?.question === 'string' ? q.question : ''
+    lines.push(qText !== ''
+      ? `The user answered the agent's question "${qText}" with: "${answer}"`
+      : `The user answered a question the agent asked with: "${answer}"`)
+  }
+  return lines.length > 0 ? lines.join('\n') : raw
+}
+
 /** "research on the web", "look it up online", "web research", "search the internet" ... */
 const WEB_RESEARCH = /\b(research|look\s*up|search|google|find\s*out)\b[^.\n]{0,40}\b(web|online|internet)\b|\b(web|online|internet)\s+(research|search)\b/i
 
@@ -60,11 +106,18 @@ export class UserTextTracker {
     return this.research.has(sessionId)
   }
 
-  /** Record one user message. Only `source.kind === 'user'` is stored. */
-  record(sessionId: string, message: UserMessageLike): void {
-    if (message?.source?.kind !== 'user') return
-    const text = textOf(message.content)
-    if (text === '') return
+  /** Record one user message. Only user-sourced messages are stored: `user`
+   *  (typed) and `user-question-reply` (the user's answer to an
+   *  ask_user_question, BUG-69). Everything else — agent messages, subagent
+   *  notices, time context, tool results — is injected content and is skipped,
+   *  never stored as authority. Returns whether anything was stored, so the
+   *  caller can act on new authority (the gate invalidates stale `ask`
+   *  verdicts when it is true). */
+  record(sessionId: string, message: UserMessageLike): boolean {
+    const kind = message?.source?.kind
+    if (kind === undefined || !USER_SOURCES.has(kind)) return false
+    const text = kind === 'user-question-reply' ? questionReplyText(message.content) : textOf(message.content)
+    if (text === '') return false
     // Authority comes only from the user's own words, and only the latest message counts.
     if (researchRequested(text)) this.research.add(sessionId)
     else this.research.delete(sessionId)
@@ -72,6 +125,7 @@ export class UserTextTracker {
     list.push(text)
     if (list.length > KEEP) list.shift()
     this.seen.set(sessionId, list)
+    return true
   }
 
   /** Whether this exact text came from the user, not from injected content. */
