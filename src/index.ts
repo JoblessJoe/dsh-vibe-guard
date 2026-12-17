@@ -267,18 +267,24 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     }
   }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50, rulesheet)
 
-  // 0. The user's own words, as they enter the Session log. Only `source.kind ===
-  //    'user'` counts — a rule written from a file, a tool result, or a web page is
-  //    injected content and is rejected.
+  // 0. The user's own words, as they enter the Session log. User-sourced kinds
+  //    count: `user` (typed) and `user-question-reply` (the answer to an
+  //    ask_user_question, BUG-69) — text from a file, a tool result, or a web
+  //    page is injected content and is rejected.
   ctx.on('session/event', (session: any, event: any) => {
     if (event?.type !== 'user/message') return
     // No session id → nothing to key on: recording under '' would pollute a
     // bucket no decision ever reads (review B4). The tracker itself validates
-    // the message shape (source.kind === 'user' only, structured content
+    // the message shape (user-sourced kinds only, structured content
     // flattened) — unusable text is skipped, never stored as garbage.
     const sessionId = typeof session?.id === 'string' ? session.id : ''
     if (sessionId === '') return
-    userText.record(sessionId, event.data)
+    const stored = userText.record(sessionId, event.data)
+    // BUG-69: a new user message — including an answer to a question the agent
+    // asked — can authorize a call an earlier review refused. Drop the cached
+    // `ask` verdicts so a retry gets a fresh review with the new authority
+    // instead of bouncing off a refusal decided before the user said yes.
+    if (stored) core.reflect?.invalidateAsks(sessionId)
   })
 
   // 1. The vibe-check stage.
