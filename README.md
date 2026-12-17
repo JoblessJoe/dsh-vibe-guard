@@ -95,8 +95,9 @@ tool call -> classify (full command, no prefix match)
 
 With the guard on, **you are never asked to approve a tool call.** Every approval is decided here — like Claude Code auto mode: the model decides, or the call is blocked and the agent must explain to you and reason about what to do instead.
 
-- **Permissive:** it traces your task from your own typed messages and allows unless the call contradicts you or is destructive beyond recovery.
-- **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection).
+- **Permissive, with two hard rules:** ① anything you explicitly asked for, accepted or confirmed — "yes do it", "pls you do the drop table" — is **never blocked**, however destructive it looks. ② a necessary or expected step of the task you asked for is allowed even when you never named that exact command. Otherwise it allows unless the call contradicts you or is destructive beyond recovery.
+- **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection). In a subagent session — which has no user of its own — it follows the parent session and judges against **your** messages there, labeled as task context; the trust rule is unchanged, still only user-typed text.
+- **Your answers count:** replying to an `ask_user_question` is user text like any other — an approval recorded that way reaches the reviewer, and a stale refusal never survives your next message.
 - **One call only:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
 - **Two floors it cannot cross:** secrets and your deny rules are never reviewable — everything else, including calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks.
 - **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Generic defaults ship built in (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls), and a built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
@@ -109,7 +110,7 @@ autoReview:
   enabled: true            # false = every block is rejected, no review
   provider: <route>        # optional; default = the session's own model route
   model: <model-id>        # optional; no second model needed in VRAM
-  timeoutMs: 15000
+  timeoutMs: 30000
   classes: [network, outside-workspace, destructive, exec]  # default set
   maxPerSession: 50
   maxConsecutiveFailures: 3
