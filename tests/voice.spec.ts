@@ -226,3 +226,12 @@ test('the per-session review limit is named too', async () => {
   await r.justify(input, 'a'); await r.justify(input, 'b')
   assert.match(r.unavailableReason('s') ?? '', /2-review limit/)
 })
+
+test('deterministic blocks never say a user decision is pending or that a reviewer decides', async () => {
+  const { agentFacing } = await import('../src/gate.ts')
+  assert.equal(agentFacing('ask: class "destructive" requires a decision.'), 'class "destructive" is not auto-allowed.')
+  assert.equal(agentFacing('ask: class "x" is set to deny, so this needs the user\'s decision.'), 'class "x" is set to deny, so it is not auto-allowed.')
+  const secrets = agentFacing('ask: cat .env touches a secrets path. The LLM reviewer decides whether this read serves the user\'s task.')
+  assert.doesNotMatch(secrets, /reviewer decides|^ask:/)
+  assert.match(secrets, /No reviewer cleared it/)
+})
