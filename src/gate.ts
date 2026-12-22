@@ -797,8 +797,26 @@ export function createDenialRewriter(guard: VibeGuard) {
     const callId = exec?.callId
     if (callId === undefined) return next()
     const entry = guard.autoDecisions.get(callId)
-    if (entry === undefined || entry.outcome !== 'rejected' || result?.isError !== true) return next()
+    if (entry === undefined || entry.outcome !== 'rejected' || result?.isError !== true) {
+      return fixSandboxHint(guard, exec, result, next)
+    }
     guard.autoDecisions.delete(callId)
     return { kind: 'block', feedback: [{ type: 'text', text: entry.reason }] }
   }
+}
+
+/**
+ * The sandbox's denial hint promises "the approval prompt asks the user". In the
+ * auto tier that is false: the classifier answers and the user is never asked, so
+ * agents read the later block as a broken prompt. Rewrite the promise, nothing else.
+ */
+const SANDBOX_PROMPT_PROMISE = 'the approval prompt asks the user'
+const SANDBOX_PROMPT_TRUTH = 'in this auto tier Vibe Guard\'s classifier decides, not the user — a refusal is a classifier verdict, not a failed prompt'
+async function fixSandboxHint(guard: VibeGuard, exec: any, result: any, next: () => Promise<any>): Promise<any> {
+  const sid = exec?.agent?.session?.id
+  const parts = result?.content
+  if (!Array.isArray(parts) || guard.currentTier(sid) !== 'auto'
+    || !parts.some((p: any) => typeof p?.text === 'string' && p.text.includes(SANDBOX_PROMPT_PROMISE))) return next()
+  return { kind: 'accept', content: parts.map((p: any) => typeof p?.text === 'string'
+    ? { ...p, text: p.text.split(SANDBOX_PROMPT_PROMISE).join(SANDBOX_PROMPT_TRUTH) } : p) }
 }

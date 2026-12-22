@@ -177,3 +177,15 @@ test('at the ask tier (guard off) the gate never intercepts — the user is stil
   assert.equal(h.wasPrompted(), false, 'nothing was pre-decided by the guard')
   assert.equal(h.core.autoDecisions.size, 0, 'no auto-tier decision was cached')
 })
+test('the sandbox hint no longer promises a user prompt in the auto tier', async () => {
+  const g = new VibeGuard()
+  const rewriter = createDenialRewriter(g)
+  const result = { isError: true, content: [{ type: 'text', text: '[sandbox: escalation available — the approval prompt asks the user]' }] }
+  const out: any = await rewriter({ callId: 'c9', agent: { session: { id: 's1' } } }, result, async () => ({ kind: 'accept' }))
+  assert.equal(out.kind, 'accept')
+  assert.doesNotMatch(out.content[0].text, /asks the user/)
+  assert.match(out.content[0].text, /classifier decides/)
+  g.applyTier('ask', 's1')
+  const pass: any = await rewriter({ callId: 'c9', agent: { session: { id: 's1' } } }, result, async () => ({ kind: 'accept' }))
+  assert.equal(pass.content, undefined, 'at the ask tier the prompt is real: untouched')
+})
