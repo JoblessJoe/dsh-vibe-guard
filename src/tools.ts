@@ -61,14 +61,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'vibe_guard_justify',
-    description: 'After a soft block (network, outside-workspace, destructive-outside), explain why the exact command is needed. A separate short reviewer that sees only the user\'s typed messages, the command and your reason answers allow or ask. allow lets ONE retry of that exact command run; ask sends it to the user. Your reason is a claim, not evidence.',
+    description: 'After a soft block (network, outside-workspace, destructive-outside), explain why the exact command is needed. A separate short reviewer that sees only the user\'s typed messages, the command and your reason answers allow or ask. allow lets ONE retry of that exact command run. refused (auto tier) means the classifier said no and the user is NOT asked; failed means the reviewer itself broke, not a verdict; ask (guard off) sends it to the user. Your reason is a claim, not evidence.',
     parameters: {
       command: { type: 'string', description: 'The exact blocked command.' },
       reason: { type: 'string', description: 'Why the user\'s request needs it.' },
     },
     execute: () => ({}),
     output: {
-      schema: { type: 'object', additionalProperties: true, properties: { verdict: { type: 'string', enum: ['allow', 'ask'] }, next: { type: 'string' } } },
+      schema: { type: 'object', additionalProperties: true, properties: { verdict: { type: 'string', enum: ['allow', 'ask', 'refused', 'failed'] }, next: { type: 'string' } } },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
   },

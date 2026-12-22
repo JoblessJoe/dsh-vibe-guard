@@ -235,3 +235,21 @@ test('deterministic blocks never say a user decision is pending or that a review
   assert.doesNotMatch(secrets, /reviewer decides|^ask:/)
   assert.match(secrets, /No reviewer cleared it/)
 })
+
+test('vibe_guard_justify says refused / failed in the auto tier, never a bare "ask"', async () => {
+  const { justifyOutcome } = await import('../src/gate.ts')
+  const g = new VibeGuard()
+  g.reflect = new Reflector(async () => ({ v: 'ask', reason: 'beyond the task' }) as any)
+  const input = { scope: 's1', command: 'x', cls: 'exec', reason: '', userMessages: [] } as ReviewInput
+  const v = await g.reflect.justify(input, 'fp1')
+  const refused = justifyOutcome(g, 's1', 'fp1', v)
+  assert.equal(refused.verdict, 'refused')
+  assert.match(refused.next, /not the user: beyond the task/)
+  g.reflect = new Reflector(async () => { throw new Error('boom') })
+  const failedV = await g.reflect.justify(input, 'fp2')
+  assert.equal(justifyOutcome(g, 's1', 'fp2', failedV).verdict, 'failed')
+  g.applyTier('ask', 's1')
+  const asked = justifyOutcome(g, 's1', 'fp1', 'ask')
+  assert.equal(asked.verdict, 'ask', 'guard off: the user really is asked')
+  assert.match(asked.next, /user will be asked/)
+})

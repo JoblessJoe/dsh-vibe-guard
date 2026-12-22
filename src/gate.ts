@@ -853,3 +853,21 @@ async function fixSandboxHint(guard: VibeGuard, exec: any, result: any, next: ()
   return { kind: 'accept', content: parts.map((p: any) => typeof p?.text === 'string'
     ? { ...p, text: p.text.split(SANDBOX_PROMPT_PROMISE).join(SANDBOX_PROMPT_TRUTH) } : p) }
 }
+
+/**
+ * What the manual `vibe_guard_justify` tool tells the agent. In the auto tier an
+ * `ask` verdict is a REFUSAL — the user is never asked — and a reviewer that
+ * failed produced no verdict at all; only the ask tier really asks the user.
+ */
+export function justifyOutcome(guard: VibeGuard, scope: string, fp: string, verdict: string): { verdict: string; next: string } {
+  if (verdict === 'allow') return { verdict, next: 'Run the exact command again now; it passes once.' }
+  const failure = guard.reflect?.peekFailure(scope, fp) ?? null
+  if (failure !== null) {
+    return { verdict: 'failed', next: `The reviewer could not decide (${failure}). This is a reviewer failure, not a verdict on the command; you may call this once more.` }
+  }
+  if (guard.currentTier(scope) === 'auto') {
+    const why = guard.reflect?.peekReason(scope, fp) ?? null
+    return { verdict: 'refused', next: `Blocked by the auto-approval classifier, not the user${why !== null ? `: ${why}` : ''} — do not retry or work around it; explain to the user instead.` }
+  }
+  return { verdict, next: 'Vibe Guard is off: run it again and the user will be asked.' }
+}

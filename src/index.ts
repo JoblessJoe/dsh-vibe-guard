@@ -29,7 +29,7 @@ import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
 import { VibeGuard, capabilitiesForTool, statusScope, type VibeGuardView } from './guard.ts'
 import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { createGate, createAnswerer, createDenialRewriter } from './gate.ts'
+import { createGate, createAnswerer, createDenialRewriter, justifyOutcome } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
@@ -434,12 +434,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
           userMessages: core.userText?.recent(scope) ?? [],
           exec,
         }, call.fingerprint, exec?.signal)
-        const next = verdict === 'allow'
-          ? 'Run the exact command again now; it passes once.'
-          : core.currentTier(scope) === 'auto'
-            ? 'Blocked by the auto-approval classifier, not the user — do not retry or work around it; explain to the user instead.'
-            : 'Vibe Guard is off: run it again and the user will be asked.'
-        return { verdict, next }
+        return justifyOutcome(core, scope, call.fingerprint, verdict)
       } finally { if (ownsExec) core.execByScope.delete(scope) }
     },
     // Body runs only after the USER approved (the gate always asks for this tool).
