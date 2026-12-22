@@ -811,7 +811,7 @@ export function createDenialRewriter(guard: VibeGuard) {
  * agents read the later block as a broken prompt. Rewrite the promise, nothing else.
  */
 const SANDBOX_PROMPT_PROMISE = 'the approval prompt asks the user'
-const SANDBOX_PROMPT_TRUTH = 'in this auto tier Vibe Guard\'s classifier decides, not the user — a refusal is a classifier verdict, not a failed prompt'
+const SANDBOX_PROMPT_TRUTH = 'in this auto tier Vibe Guard\'s classifier decides, not the user'
 async function fixSandboxHint(guard: VibeGuard, exec: any, result: any, next: () => Promise<any>): Promise<any> {
   const sid = exec?.agent?.session?.id
   const parts = result?.content
