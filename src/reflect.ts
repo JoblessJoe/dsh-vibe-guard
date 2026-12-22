@@ -180,7 +180,12 @@ export function parseVerdict(text: string): Verdict {
 }
 
 /** A verdict plus the reviewer's one-sentence reason (null when it gave none). */
-export interface VerdictDetail { v: Verdict; reason: string | null }
+export interface VerdictDetail {
+  v: Verdict
+  reason: string | null
+  /** Set when the reviewer did not produce a verdict at all (no route, timeout, error, unreadable output). NOT a refusal. */
+  failed?: string
+}
 
 /** Parse the reviewer output, keeping an optional `reason`. Anything unexpected
  *  is `ask` (the user decides); a missing/oversized reason degrades to null.
@@ -202,7 +207,7 @@ export function parseVerdictDetail(text: string): VerdictDetail {
       return { v, reason }
     } catch { /* not JSON — keep looking backwards */ }
   }
-  return { v: 'ask', reason: null }
+  return { v: 'ask', reason: null, failed: 'the reviewer returned no readable verdict' }
 }
 
 export function reviewPrompt(i: ReviewInput): string {
@@ -234,10 +239,16 @@ export function reviewPrompt(i: ReviewInput): string {
   return rules.join('\n')
 }
 
+/** A short, agent-safe cause for a reviewer failure. */
+function failureCause(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  return m.replace(/\s+/g, ' ').trim().slice(0, 120) || 'the reviewer call failed'
+}
+
 export class Reflector {
   /** Blocked-once bookkeeping, timestamped so stale entries can be swept (B10). */
   private reflected = new Map<string, number>()
-  private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null; ttl: number }>()
+  private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null; ttl: number; failed?: string }>()
   private escalations = new Map<string, number>()
   /** Consecutive reviewer failures per session (dsh-auto-mode backstop). */
   private failures = new Map<string, number>()
@@ -300,16 +311,26 @@ export class Reflector {
     let d: VerdictDetail
     try {
       const raw = await this.review(withRules, signal, onUsage)
-      this.noteSuccess(input.scope)
       // A reviewer may answer with a plain verdict (old shape) or the detail
       // carrying its one-sentence reason. Normalize to the detail.
       d = typeof raw === 'string'
         ? { v: raw === 'allow' ? 'allow' : 'ask', reason: null }
-        : { v: raw?.v === 'allow' ? 'allow' : 'ask', reason: typeof raw?.reason === 'string' ? raw.reason : null }
-    } catch { this.noteFailure(input.scope); d = { v: 'ask', reason: null } }
+        : { v: raw?.v === 'allow' ? 'allow' : 'ask', reason: typeof raw?.reason === 'string' ? raw.reason : null,
+            ...typeof raw?.failed === 'string' ? { failed: raw.failed } : {} }
+      // Unreadable output is a reviewer failure, not a verdict: count it against the backstop.
+      if (d.failed !== undefined) this.noteFailure(input.scope)
+      else this.noteSuccess(input.scope)
+    } catch (e) {
+      this.noteFailure(input.scope)
+      d = { v: 'ask', reason: null, failed: failureCause(e) }
+    }
     // B1: an `ask` verdict is a short dedupe, an `allow` a full-TTL consumable.
+    // A FAILED review is stored only so the gate can say "reviewer failure" in the
+    // agent's text; peek/take ignore it, so a retry gets a fresh review instead of
+    // a sticky refusal.
     this.sweep()
-    this.verdicts.set(this.key(input.scope, fp), { v: d.v, at: Date.now(), reason: d.reason, ttl: d.v === 'allow' ? TTL_MS : ASK_DEDUPE_MS })
+    this.verdicts.set(this.key(input.scope, fp), { v: d.v, at: Date.now(), reason: d.reason, ttl: d.v === 'allow' ? TTL_MS : ASK_DEDUPE_MS,
+      ...d.failed !== undefined ? { failed: d.failed } : {} })
     return d.v
   }
 
@@ -318,14 +339,20 @@ export class Reflector {
     const k = this.key(scope, fp)
     const e = this.verdicts.get(k)
     this.verdicts.delete(k)
-    return e !== undefined && Date.now() - e.at < e.ttl ? e.v : undefined
+    return e !== undefined && e.failed === undefined && Date.now() - e.at < e.ttl ? e.v : undefined
   }
 
   /** Like takeVerdict but WITHOUT consuming: a stored verdict (e.g. `ask`) means a
    *  retry of the same command must not pay for a second review. */
   peekVerdict(scope: string, fp: string): Verdict | undefined {
     const e = this.verdicts.get(this.key(scope, fp))
-    return e !== undefined && Date.now() - e.at < e.ttl ? e.v : undefined
+    return e !== undefined && e.failed === undefined && Date.now() - e.at < e.ttl ? e.v : undefined
+  }
+
+  /** Why the last review of this exact call produced no verdict (timeout, no route, error), or null. */
+  peekFailure(scope: string, fp: string): string | null {
+    const e = this.verdicts.get(this.key(scope, fp))
+    return e !== undefined && e.failed !== undefined && Date.now() - e.at < e.ttl ? e.failed : null
   }
 
   /** The stored reviewer reason for this exact call, without consuming it. The

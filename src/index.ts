@@ -233,7 +233,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     const header = exec?.agent?.session?.requestHeader?.() as { config?: { provider?: string; model?: string } } | undefined
     const provider = reviewProvider ?? header?.config?.provider
     const model = reviewModel ?? header?.config?.model
-    if (provider === undefined || model === undefined || provider === '' || model === '') return 'ask'
+    if (provider === undefined || model === undefined || provider === '' || model === '') throw new Error('no model route is configured for the reviewer')
     // Timeout: a hung reviewer route must not stall the tool call. Abort → the
     // stream throws → justify() counts a failure → fail closed to ask.
     const controller = new AbortController()
@@ -264,6 +264,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
             cacheRead: u.cacheReadTokens ?? null })
       const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
       return parseVerdictDetail(text)
+    } catch (e) {
+      // Our own timeout, not a caller cancel: say so, instead of a bare AbortError.
+      if (controller.signal.aborted && signal?.aborted !== true) throw new Error(`the review timed out after ${Math.round(reviewTimeoutMs / 1000)}s`)
+      throw e
     } finally {
       clearTimeout(timer)
     }

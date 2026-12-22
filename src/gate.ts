@@ -394,6 +394,7 @@ export function createGate(guard: VibeGuard) {
         guard.telemetry?.event('reviewer-verdict', scope, {
           verdict: v, latencyMs: Math.round(performance.now() - rvT0),
           cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+          failed: guard.reflect.peekFailure(scope, call.fingerprint),
           tokens: usage,
         })
         if (v === 'allow') {
@@ -417,10 +418,10 @@ export function createGate(guard: VibeGuard) {
     // the user — and explicit escalations already returned above. The reason names
     // the decider and, when the reviewer gave one, quotes its sentence.
     if (guard.currentTier(scope) === 'auto' && !isRule) {
-      const reviewed = guard.reflect !== null && guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
-      const why = reviewed && guard.reflect !== null ? guard.reflect.peekReason(scope, call.fingerprint) : null
+      const reviewed = guard.reflect !== null && (guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
+        || guard.reflect.peekFailure(scope, call.fingerprint) !== null)
       const head = reviewed
-        ? (why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it')
+        ? classifierHead(guard, scope, call.fingerprint)
         : `the deterministic policy refused it (${reason})`
       guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
         reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
@@ -684,10 +685,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     return 'allowed-once'
   }
   /** The classifier's refusal head, quoting its one-sentence reason when given. */
-  const classifierHead = (): string => {
-    const why = guard.reflect !== null ? guard.reflect.peekReason(scope, fp) : null
-    return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it'
-  }
+  const classifierHeadHere = (): string => classifierHead(guard, scope, verdictFp)
 
   // The host's plugin_manager escalates on EVERY action (packages/boot/
   // plugin-manager/src/tools.ts), even a read-only list. Read-only actions are
@@ -733,7 +731,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // The gate already reviewed this exact call and stored `ask`: block without
   // paying for a second review.
   if (fp !== '' && guard.reflect !== null && guard.reflect.peekVerdict(scope, fp) === 'ask') {
-    return reject('auto-approval classifier', classifierHead())
+    return reject('auto-approval classifier', classifierHeadHere())
   }
 
   // Backstop: reviewer disabled, route broken, or runaway session — block
@@ -771,6 +769,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   guard.telemetry?.event('reviewer-verdict', scope, {
     verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
     cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
+    failed: guard.reflect.peekFailure(scope, verdictFp),
     tokens: usage,
   })
 
@@ -782,7 +781,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   }
   // `ask` or any failure: refused in the classifier's voice — the agent hears
   // WHY from the model that decided, and never blames the user (BUG-53/BUG-55).
-  return reject('auto-approval classifier', classifierHead())
+  return reject('auto-approval classifier', classifierHeadHere())
 }
 
 /**
@@ -803,6 +802,20 @@ export function createDenialRewriter(guard: VibeGuard) {
     guard.autoDecisions.delete(callId)
     return { kind: 'block', feedback: [{ type: 'text', text: entry.reason }] }
   }
+}
+
+/**
+ * The agent-facing head of a classifier refusal. A reviewer that FAILED (timeout,
+ * no route, unreadable output) gave no verdict at all — saying "the classifier
+ * refused it" would make the agent think the command was unsafe.
+ */
+export function classifierHead(guard: VibeGuard, scope: string, fp: string): string {
+  const failure = guard.reflect?.peekFailure(scope, fp) ?? null
+  if (failure !== null) {
+    return `the auto-approval classifier could not review it (${failure}) — a reviewer failure, NOT a verdict on the command; a retry gets a fresh review`
+  }
+  const why = guard.reflect?.peekReason(scope, fp) ?? null
+  return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it'
 }
 
 /**

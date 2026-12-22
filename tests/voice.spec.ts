@@ -189,3 +189,23 @@ test('the sandbox hint no longer promises a user prompt in the auto tier', async
   const pass: any = await rewriter({ callId: 'c9', agent: { session: { id: 's1' } } }, result, async () => ({ kind: 'accept' }))
   assert.equal(pass.content, undefined, 'at the ask tier the prompt is real: untouched')
 })
+
+test('a reviewer FAILURE is reported as a failure, not as a classifier refusal, and is not sticky', async () => {
+  let calls = 0
+  const h = pipelineHarness(async () => { calls++; throw new Error('the review timed out after 30s') })
+  const out = await h.run('write', { file_path: '/home/u/other/x.ts', ...escalate })
+  const text = textOf(out.result)
+  assert.match(text, /could not review it \(the review timed out after 30s\)/)
+  assert.match(text, /NOT a verdict on the command/)
+  assert.doesNotMatch(text, /refused it/, 'a timeout must not read as a refusal')
+  // Not sticky: the same call reviews again instead of replaying a stored ask.
+  const again = await h.run('write', { file_path: '/home/u/other/x.ts', ...escalate }, 'c2')
+  assert.equal(calls, 2, 'a failed review is retried, not cached')
+  assert.match(textOf(again.result), /could not review it/)
+})
+
+test('unreadable reviewer output is a failure too', async () => {
+  const { parseVerdictDetail } = await import('../src/reflect.ts')
+  assert.match(parseVerdictDetail('I think maybe').failed ?? '', /no readable verdict/)
+  assert.equal(parseVerdictDetail('{"decision":"ask","reason":"x"}').failed, undefined)
+})
