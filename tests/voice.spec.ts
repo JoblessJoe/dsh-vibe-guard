@@ -209,3 +209,20 @@ test('unreadable reviewer output is a failure too', async () => {
   assert.match(parseVerdictDetail('I think maybe').failed ?? '', /no readable verdict/)
   assert.equal(parseVerdictDetail('{"decision":"ask","reason":"x"}').failed, undefined)
 })
+
+test('a tripped reviewer backstop is named in the block, not hidden behind "deterministic policy"', async () => {
+  const h = pipelineHarness(async () => { throw new Error('boom') })
+  for (let i = 0; i < 3; i++) await h.run('write', { file_path: `/home/u/other/x${i}.ts`, ...escalate }, `c${i}`)
+  const out = await h.run('write', { file_path: '/home/u/other/y.ts', ...escalate }, 'c9')
+  const text = textOf(out.result)
+  assert.match(text, /classifier is off for this session \(3 reviewer failures in a row\)/)
+  assert.doesNotMatch(text, /deterministic policy refused/)
+})
+
+test('the per-session review limit is named too', async () => {
+  const r = new Reflector(async () => 'allow' as Verdict, 3, 2)
+  const input = { scope: 's', command: 'x', cls: 'exec', reason: '', userMessages: [] } as ReviewInput
+  assert.equal(r.unavailableReason('s'), null)
+  await r.justify(input, 'a'); await r.justify(input, 'b')
+  assert.match(r.unavailableReason('s') ?? '', /2-review limit/)
+})

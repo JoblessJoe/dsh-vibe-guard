@@ -420,9 +420,12 @@ export function createGate(guard: VibeGuard) {
     if (guard.currentTier(scope) === 'auto' && !isRule) {
       const reviewed = guard.reflect !== null && (guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
         || guard.reflect.peekFailure(scope, call.fingerprint) !== null)
+      const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
       const head = reviewed
         ? classifierHead(guard, scope, call.fingerprint)
-        : `the deterministic policy refused it (${reason})`
+        : off !== null
+          ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${reason})`
+          : `the deterministic policy refused it (${reason})`
       guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
         reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
       return { kind: 'deny', reason: classifierDenyReason(
@@ -738,7 +741,10 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // outright. There is no prompt to fall back to in the auto tier.
   if (guard.autoReview === null || guard.autoReview.enabled !== true
     || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)) {
-    return reject('deterministic policy', 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
+    const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
+    return reject('deterministic policy', off !== null
+      ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed`
+      : 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
   }
 
   // The reviewer decides. It sees ONLY the user's typed messages and this bare

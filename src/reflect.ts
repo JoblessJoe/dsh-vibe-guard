@@ -296,6 +296,14 @@ export class Reflector {
       && (this.reviews.get(scope) ?? 0) < this.maxPerSession
   }
 
+  /** Why auto-review is off for this session (backstop tripped), or null while it is available. */
+  unavailableReason(scope: string): string | null {
+    const f = this.failures.get(scope) ?? 0
+    if (f >= this.maxConsecutiveFailures) return `${f} reviewer failures in a row`
+    if ((this.reviews.get(scope) ?? 0) >= this.maxPerSession) return `the ${this.maxPerSession}-review limit for this session was reached`
+    return null
+  }
+
   /** Reviewer failure tracking: success resets the streak, a failure extends it. */
   noteFailure(scope: string): void {
     this.failures.set(scope, (this.failures.get(scope) ?? 0) + 1)
