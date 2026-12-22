@@ -113,7 +113,14 @@ function userNamed(messages: string[], needle: string): boolean {
  * or policy block as a USER rejection.
  */
 export function classifierDenyReason(decider: string, head: string): string {
-  return `Blocked by Vibe Guard (${decider}), NOT by the user — they never saw this call and no approval prompt exists in the auto tier. ${head}. Do not retry or work around it; explain to the user and ask how to proceed.`
+  const lead = `Blocked by Vibe Guard (${decider}), NOT by the user — they never saw this call and no approval prompt exists in the auto tier. ${head}.`
+  // A reviewer failure is not a verdict: one retry is the right move, not "do not retry".
+  if (head.includes('could not review it')) return `${lead} Retry the exact call once; if it fails again, explain to the user.`
+  const tail = ' Do not retry or work around it; explain to the user and ask how to proceed.'
+  // Only the classifier reads the user's chat; the deterministic policy ignores it.
+  return decider === 'auto-approval classifier'
+    ? `${lead}${tail} If the user says in chat that they want this, the classifier will see that on the next try.`
+    : `${lead}${tail}`
 }
 
 /** Resolve a rule target to an absolute path for the deny match. */
@@ -835,7 +842,7 @@ export function classifierHead(guard: VibeGuard, scope: string, fp: string): str
     return `the auto-approval classifier could not review it (${failure}) — a reviewer failure, NOT a verdict on the command; a retry gets a fresh review`
   }
   const why = guard.reflect?.peekReason(scope, fp) ?? null
-  return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it'
+  return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it (it gave no reason)'
 }
 
 /**

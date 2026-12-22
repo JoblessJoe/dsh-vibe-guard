@@ -253,3 +253,15 @@ test('vibe_guard_justify says refused / failed in the auto tier, never a bare "a
   assert.equal(asked.verdict, 'ask', 'guard off: the user really is asked')
   assert.match(asked.next, /user will be asked/)
 })
+
+test('block text: a reasonless refusal says so; only the classifier is told chat can unblock it', async () => {
+  const { classifierDenyReason } = await import('../src/gate.ts')
+  const cls = classifierDenyReason('auto-approval classifier', 'the auto-approval classifier refused it (it gave no reason)')
+  assert.match(cls, /gave no reason/)
+  assert.match(cls, /says in chat that they want this/)
+  const det = classifierDenyReason('deterministic policy', 'the deterministic policy refused it (x)')
+  assert.doesNotMatch(det, /says in chat/, 'the deterministic policy ignores chat — do not promise otherwise')
+  const fail = classifierDenyReason('auto-approval classifier', 'the auto-approval classifier could not review it (timeout)')
+  assert.match(fail, /Retry the exact call once/)
+  assert.doesNotMatch(fail, /Do not retry/)
+})
