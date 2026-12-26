@@ -12,7 +12,7 @@ import { capabilityFor } from '../src/capabilities.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
-import { createGate, createAnswerer, classifierDenyReason, classifierHead, REVIEWER_FAILURE_HEAD } from '../src/gate.ts'
+import { createGate, createAnswerer, classifierDenyReason, classifierHead, REVIEWER_FAILURE_HEAD, justifyToolCall } from '../src/gate.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 import { Audit } from '../src/audit.ts'
@@ -349,4 +349,39 @@ test('issue 3: the built-in rules name the own store and narrow purge to USER da
   const merged = reflect.mergedRulesheet({ deny: ['my own deny'] })
   assert.ok(merged.environment.includes(envLine!))
   assert.ok(merged.deny.includes(purgeDeny!))
+})
+
+// ---------------------------------------------------------------------------
+// MED-4: vibe_guard_justify must respect the session cap and the gate's scope
+// key. The handler is extracted (justifyToolCall) so this drives the real tool
+// path: the review goes through Reflector.justify WITHOUT a pre-reserved slot,
+// so the cap counts manual justify calls, and the scope fallback matches the
+// gate's ('session:anonymous', not the never-used 'current').
+// ---------------------------------------------------------------------------
+test('MED-4: vibe_guard_justify respects the session cap and the gate scope key', async () => {
+  const g = plainGuard()
+  const seenScopes: string[] = []
+  let reviewerCalls = 0
+  g.reflect = new Reflector(async (input: ReviewInput) => {
+    reviewerCalls++
+    seenScopes.push(input.scope)
+    return 'ask'
+  }, 3, 1) // ONE review per session
+  g.applyTier('auto')
+  const exec = { agent: { session }, signal: undefined }
+  // First call: spends the only slot, reviewer runs. In the auto tier an ask
+  // verdict surfaces to the agent as `refused` (justifyOutcome).
+  const first = await justifyToolCall(g, { command: 'rm -rf ../data', reason: 'cleanup' }, exec)
+  assert.equal(reviewerCalls, 1, 'the first manual justify reached the reviewer')
+  assert.equal(first.verdict, 'refused')
+  // Second call: the cap is tripped — short-circuit WITHOUT touching the reviewer.
+  const second = await justifyToolCall(g, { command: 'rm -rf ../other', reason: 'more cleanup' }, exec)
+  assert.equal(reviewerCalls, 1, 'the second manual justify never reached the reviewer')
+  assert.equal(second.verdict, 'refused', 'a tripped cap reads as refused in the auto tier')
+  assert.equal(g.reflect.unavailableReason('s1'), 'the 1-review limit for this session was reached')
+  // No session id → the gate's key, not the never-used 'current'.
+  const anon = await justifyToolCall(g, { command: 'ls', reason: '' }, { agent: {}, signal: undefined })
+  assert.equal(anon.verdict, 'refused')
+  assert.equal(reviewerCalls, 2, 'the anonymous-scope call spent its own slot')
+  assert.equal(seenScopes[1], 'session:anonymous', 'the fallback key is the one the gate uses')
 })

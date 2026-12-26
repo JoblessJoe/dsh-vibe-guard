@@ -29,7 +29,7 @@ import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
 import { VibeGuard, capabilitiesForTool, statusScope, type VibeGuardView } from './guard.ts'
 import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { createGate, createAnswerer, createDenialRewriter, justifyOutcome } from './gate.ts'
+import { createGate, createAnswerer, createDenialRewriter, justifyOutcome, justifyToolCall } from './gate.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
@@ -496,31 +496,14 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     // auto-review on, the gate reviews blocked calls automatically — this tool stays
     // as a manual "review this now": the verdict then rides the retry through
     // takeVerdict without a second model call.
-    vibe_guard_justify: async (args, exec: any) => {
-      const scope = exec?.agent?.session?.id ?? 'current'
-      const cwd = exec?.agent?.session?.header?.cwd ?? process.cwd()
-      const command = String(args.command ?? '')
-      const call = classify('bash', { command }, cwd, (p) => resolvePath(p))
-      // Ownership-based: a parallel call's in-flight exec must not be replaced
-      // (or deleted) by this one.
-      const ownsExec = !core.execByScope.has(scope)
-      if (ownsExec) core.execByScope.set(scope, exec)
-      try {
-        const verdict = await core.reflect!.justify({
-          scope, command, cls: call.cls,
-          reason: `agent claim (untrusted): ${String(args.reason ?? '(none)')}`,
-          userMessages: core.userText?.recent(scope) ?? [],
-          exec,
-        }, call.fingerprint, exec?.signal)
-        return justifyOutcome(core, scope, call.fingerprint, verdict)
-      } finally { if (ownsExec) core.execByScope.delete(scope) }
-    },
+    vibe_guard_justify: async (args, exec: any) =>
+      justifyToolCall(core, args as any, exec),
     // Body runs only after the USER approved (the gate always asks for this tool).
     vibe_guard_escalate: () => ({ approved: true, next: 'Run the exact command again now; it passes once.' }),
     // The body runs only after the user confirmed the call, so this is the
     // confirmed-call path. A rule the user did not write is rejected.
     vibe_guard_rule: (args, exec: any) => {
-      const scope = exec?.agent?.session?.id ?? 'current'
+      const scope = exec?.agent?.session?.id ?? 'session:anonymous'
       const callId = exec?.callId
       const id = callId !== undefined ? core.rulesByCall.get(callId) : undefined
       const rule = id !== undefined ? core.rules.view().find((r) => r.id === id) : undefined
