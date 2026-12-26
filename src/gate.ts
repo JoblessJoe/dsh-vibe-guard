@@ -151,6 +151,15 @@ function secs(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
+/** The reviewer's one-sentence reason as a quoted dash clause; '' when it gave none. */
+const REASON_QUOTE_CAP = 160
+function reasonClause(reason: string | null | undefined): string {
+  if (reason === null || reason === undefined || reason.trim() === '') return ''
+  const capped = reason.trim()
+  const shown = capped.length > REASON_QUOTE_CAP ? `${capped.slice(0, REASON_QUOTE_CAP - 1).trimEnd()}…` : capped
+  return ` — "${shown}"`
+}
+
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
   const raw = typeof args.target === 'string' ? args.target.trim() : ''
@@ -381,10 +390,12 @@ export function createGate(guard: VibeGuard) {
     if (guard.reflect !== null && SOFT.has(call.cls) && !isRule) {
       const v = guard.reflect.peekVerdict(scope, call.fingerprint)
       if (v === 'allow') {
+        // Read the reason BEFORE takeVerdict consumes the stored verdict.
+        const rReason = guard.reflect.peekReason(scope, call.fingerprint)
         guard.reflect.takeVerdict(scope, call.fingerprint)
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
-        chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — your typed messages authorize it`, false)
+        chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — your typed messages authorize it${reasonClause(rReason)}`, false)
         return allowOrBlockEscalation(true)
       }
       // A stored `ask` verdict falls through to the single auto-tier conversion
@@ -438,7 +449,7 @@ export function createGate(guard: VibeGuard) {
         if (v === 'allow') {
           guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
             reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
-          chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}`, false)
+          chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, call.fingerprint))}`, false)
           return allowOrBlockEscalation(true)
         }
         // An `ask` verdict is stored by justify() with a TTL: a retry of the same
@@ -823,7 +834,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
     // rule or escalation. The ledger stays user-sourced. allow() records the
     // single audit row with the reviewer provenance.
-    chatNote(guard, callId, `${CHAT_TAG} reviewer allowed this flagged call (${cmdInfo?.cls ?? 'exec'}) in ${secs(performance.now() - rvT0)}`, false)
+    chatNote(guard, callId, `${CHAT_TAG} reviewer allowed this flagged call (${cmdInfo?.cls ?? 'exec'}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, verdictFp))}`, false)
     return allow('auto: the approval reviewer allowed it — the auto tier never prompts.', 'reviewer')
   }
   // `ask` or any failure: refused in the classifier's voice — the agent hears

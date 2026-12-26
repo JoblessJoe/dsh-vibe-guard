@@ -114,8 +114,30 @@ it('a reviewer-allowed flagged call runs and the result carries the feedback lin
   const note = noteOf(out)
   assert.match(note, /\[vibe-guard\] reviewer allowed this flagged call \(outside-workspace\) in \d+\.\d+s/,
     `the feedback line names the decider, the class, and the review time (got: ${note || '(none)'})`)
+  assert.doesNotMatch(note, / — "/, 'a reason-less allow renders cleanly: no empty quote clause')
   assert.deepEqual(texts(out).slice(0, -1), ['tool-output'], 'the original content is untouched, marker last')
   assert.equal(h.core.chatNotes.size, 0, 'the note is consumed once')
+})
+
+it('a reviewer allow quotes the reviewer\'s reason sentence', async () => {
+  const h = harness(async () => ({ v: 'allow', reason: 'it is a read-only status probe the user\'s task needs' }))
+  const out = await h.run('write', { file_path: '/home/u/other/x.ts' })
+  assert.equal(out.isError, false, 'the call ran')
+  const note = noteOf(out)
+  assert.match(note, /\[vibe-guard\] reviewer allowed this flagged call \(outside-workspace\) in \d+\.\d+s/,
+    `the verdict and timing survive (got: ${note || '(none)'})`)
+  assert.match(note, / — "it is a read-only status probe the user's task needs"$/,
+    'the reviewer\'s own justification is quoted at the end of the line')
+  assert.equal(h.core.chatNotes.size, 0, 'the note is consumed once')
+})
+
+it('a too-long reviewer reason is capped in the quoted clause', async () => {
+  const long = 'a'.repeat(300)
+  const h = harness(async () => ({ v: 'allow', reason: long }))
+  const out = await h.run('write', { file_path: '/home/u/other/x.ts' })
+  const note = noteOf(out)
+  assert.match(note, / — "a+…"$/, 'the clause is cut at the cap with an ellipsis')
+  assert.ok(note.length <= 260, `the line stays compact — head line + capped quote (got ${note.length} chars)`)
 })
 
 it('a blocked call carries the marker next to the reason — once, not duplicated', async () => {
