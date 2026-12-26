@@ -194,6 +194,9 @@ export function createGate(guard: VibeGuard) {
 
     // Escalation: always a user prompt, never auto. Only the answerer, on approval,
     // records the one-shot escalation for the exact target command.
+    // This branch runs BEFORE the hostIsPreset check below on purpose: an
+    // escalation is a request to the USER, and the user's prompt must not be
+    // swallowed just because this session's sandbox is not the Vibe Guard preset.
     if (isEscalate) {
       const a = (exec.arguments ?? {}) as Record<string, unknown>
       const sid = exec.agent?.session?.id ?? 'session:anonymous'

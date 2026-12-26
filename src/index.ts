@@ -45,6 +45,7 @@ import { dirname } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { RULES_FILE, TIER_FILE } from './paths.ts'
 import { GUIDE_BLOCK_NOTE } from './strings.ts'
+import { CALL_MAP_CAP } from './consts.ts'
 
 /**
  * Auto-approval reviewer config. The reviewer is a separate model call that fires
@@ -435,7 +436,18 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       get: (sessionId) => sessionRoutes.get(sessionId) ?? null,
       set: (sessionId, pin) => {
         if (pin === null) sessionRoutes.delete(sessionId)
-        else sessionRoutes.set(sessionId, pin)
+        else {
+          // Bound the map (code review 2026-12-26, GROUP C): pins are keyed by
+          // session id and never swept, so a long-lived host with many sessions
+          // would grow it forever. Drop the oldest pin once at the cap — a pin
+          // is a per-session convenience; losing the oldest is harmless next to
+          // an unbounded map.
+          if (!sessionRoutes.has(sessionId) && sessionRoutes.size >= CALL_MAP_CAP) {
+            const oldest = sessionRoutes.keys().next().value
+            if (oldest !== undefined) sessionRoutes.delete(oldest)
+          }
+          sessionRoutes.set(sessionId, pin)
+        }
       },
     })) {
       c.effect(

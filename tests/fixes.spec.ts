@@ -496,3 +496,13 @@ test('the mutating routes refuse a cross-site request', async () => {
   }))
   assert.equal(ok.status, 200, 'a same-origin/local client is unaffected')
 })
+
+test('LOW-9: a QUOTED redirect target into a system dir is still destructive (regression pin)', () => {
+  // LOW-9 (code review 2026-12-26): quoted redirect targets used to skip the
+  // SYSTEM_DIR destructive check. The classifier unquotes them now (redirectTargets);
+  // this test pins the fix so a future parser change cannot silently reopen it.
+  const call = classify('bash', { command: 'echo x >"/etc/cron.d/y"' }, WORKSPACE, resolvePath)
+  assert.equal(call.cls, 'destructive', 'a quoted redirect into /etc is a system-dir write')
+  assert.equal(call.insideWorkspace, false)
+  assert.ok(call.paths.includes('/etc/cron.d/y'), `paths must include the unquoted target, got ${JSON.stringify(call.paths)}`)
+})
