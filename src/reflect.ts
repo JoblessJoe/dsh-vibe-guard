@@ -9,8 +9,10 @@
  *      it contradicts the user or is destructive beyond recovery. It sees ONLY the
  *      user's typed messages and the bare call — never the agent's prose or tool
  *      outputs (Anthropic measured that including them makes the judgment worse:
- *      rationalizations and injection). `allow` is one-shot; anything else goes to
- *      the user.
+ *      rationalizations and injection). `allow` is not a standing grant — it
+ *      covers this fingerprint for a 10-minute window (a retry of the same
+ *      command auto-passes within it), then expires; anything else goes to the
+ *      user.
  *   2. User deny rules are never reviewable — a rule the user confirmed is a hard
  *      block. Everything else the gate flags (including secrets and catastrophic-
  *      looking commands) is routed to the reviewer (BUG-54: no hard blocks).
