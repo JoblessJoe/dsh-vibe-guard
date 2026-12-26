@@ -193,7 +193,7 @@ export function recordBlocked(site: AutoTierSite & { decider: string; head: stri
   })
   const agentReason = classifierDenyReason(site.decider, site.head)
   if (site.callId !== undefined) {
-    if (site.guard.denialReasons.size > 500) {
+    if (site.guard.denialReasons.size >= CALL_MAP_CAP) {
       const oldest = site.guard.denialReasons.keys().next()
       if (!oldest.done) site.guard.denialReasons.delete(oldest.value)
     }
