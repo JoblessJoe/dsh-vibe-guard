@@ -107,6 +107,14 @@ function userNamed(messages: string[], needle: string): boolean {
 }
 
 /**
+ * The shared head fragment that marks a reviewer FAILURE (timeout, no route,
+ * unreadable output) rather than a verdict. `classifierHead` below produces
+ * it and `classifierDenyReason` keys its retry hint on it — one constant so
+ * rewording either side cannot silently kill the other (Pass 2, 2026-12-26).
+ */
+export const REVIEWER_FAILURE_HEAD = 'could not review it'
+
+/**
  * The guard's own block voice (BUG-53/BUG-55): names the decider, states the
  * user never saw the call, and forbids workarounds. Every auto-tier block the
  * plugin can produce goes through this, so the agent never reads a classifier
@@ -115,7 +123,7 @@ function userNamed(messages: string[], needle: string): boolean {
 export function classifierDenyReason(decider: string, head: string): string {
   const lead = `Blocked by Vibe Guard (${decider}), NOT by the user — they never saw this call and no approval prompt exists in the auto tier. ${head}.`
   // A reviewer failure is not a verdict: one retry is the right move, not "do not retry".
-  if (head.includes('could not review it')) return `${lead} Retry the exact call once; if it fails again, explain to the user.`
+  if (head.includes(REVIEWER_FAILURE_HEAD)) return `${lead} Retry the exact call once; if it fails again, explain to the user.`
   const tail = ' Do not retry or work around it; explain to the user and ask how to proceed.'
   // Only the classifier reads the user's chat; the deterministic policy ignores it.
   return decider === 'auto-approval classifier'
@@ -914,7 +922,7 @@ export function agentFacing(reason: string): string {
 export function classifierHead(guard: VibeGuard, scope: string, fp: string): string {
   const failure = guard.reflect?.peekFailure(scope, fp) ?? null
   if (failure !== null) {
-    return `the auto-approval classifier could not review it (${failure}) — a reviewer failure, NOT a verdict on the command; a retry gets a fresh review`
+    return `the auto-approval classifier ${REVIEWER_FAILURE_HEAD} (${failure}) — a reviewer failure, NOT a verdict on the command; a retry gets a fresh review`
   }
   const why = guard.reflect?.peekReason(scope, fp) ?? null
   return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it (it gave no reason)'

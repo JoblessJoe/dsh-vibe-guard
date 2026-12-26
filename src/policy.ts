@@ -261,7 +261,12 @@ export class Policy {
     //    picked (often read-only for `echo $HOME`) is not evidence of safety. User-
     //    sourced authority above still covers it — the user approved that exact
     //    string — but the class default alone cannot.
-    if (input.opaque === true) {
+    // The rule tool carries no `command` string, so classify() marks every
+    // rule-write call opaque — but there is nothing to parse: the rule's own
+    // action/target/effect arguments are the payload. The opaque floor must
+    // not fire for it, or the ask reason reads "the command cannot be parsed
+    // ()" instead of the rule-write explanation (Pass 2, 2026-12-26).
+    if (input.opaque === true && input.cls !== 'rule-write') {
       const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
       return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
