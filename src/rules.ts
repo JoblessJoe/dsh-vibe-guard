@@ -183,7 +183,15 @@ export class RuleStore {
     return true
   }
 
-  view(scopeKey?: string): Rule[] {
-    return scopeKey === undefined ? this.rules : this.rules.filter((r) => r.scopeKey === scopeKey)
+  /**
+   * The rules visible to one session. `project` (MED-3): the session's workspace
+   * root, so a `project`-scoped rule — which keys on that root, not on any one
+   * session — shows in the tab and status like every other rule it governs.
+   * Without it, project rules work (denyMatch/allowMatch) but are invisible.
+   */
+  view(scopeKey?: string, project?: string): Rule[] {
+    if (scopeKey === undefined) return this.rules
+    return this.rules.filter((r) => r.scopeKey === scopeKey
+      || (project !== undefined && r.scope === 'project' && r.scopeKey === project))
   }
 }

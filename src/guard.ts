@@ -129,6 +129,13 @@ export class VibeGuard {
    * Consumed once by the rewriter; capped, oldest entry drops first.
    */
   readonly chatNotes = new Map<string, { text: string; blocked: boolean }>()
+  /**
+   * Session lookup for the workspace root (MED-3): the view needs it so
+   * `project`-scoped rules — which key on the root, not on any session — show
+   * up in the tab like the rules they govern. Wired from the host's session
+   * registry; unset = no project rules in the view (decision path unaffected).
+   */
+  sessionRoot: ((sessionId: string) => string | null) | null = null
 
   constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
     this.rules = rules ?? new RuleStore()
@@ -174,7 +181,11 @@ export class VibeGuard {
   view(session: string): VibeGuardView {
     const scope = this.ledger.view(session)
     const caps = this.capabilities.view(session)
-    const rules = this.rules.view(session)
+    // MED-3: a `project`-scoped rule keys on the workspace root, not on any one
+    // session, so the view must pass the root or those rules stay invisible here
+    // even though the decision path honors them.
+    const project = session === 'current' ? null : this.sessionRoot?.(session) ?? null
+    const rules = this.rules.view(session, project ?? undefined)
     return {
       mode: this.currentTier(session),
       classes: this.policy.table,

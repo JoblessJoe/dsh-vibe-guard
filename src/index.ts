@@ -370,6 +370,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   core.sessionById = (sessionId) => {
     try { return (ctx as any).sessions?.get?.(sessionId) } catch { return undefined }
   }
+  // MED-3: the view needs the session's workspace root so `project`-scoped rules
+  // (which key on the root) show in the tab like the rules they govern.
+  core.sessionRoot = (sessionId) => {
+    try { return (ctx as any).sessions?.get?.(sessionId)?.header?.cwd ?? null } catch { return null }
+  }
   ctx.on('tools/pre-execute', createGate(core))
   // 1a. The voice rewriter (BUG-55): when the auto tier refused a call whose
   //     approval the harness synthesized ("the user rejected tool X" — the

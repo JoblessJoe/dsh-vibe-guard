@@ -217,4 +217,18 @@ test('a project-scoped rule applies across the sessions of the same checkout', (
   assert.ok(store.confirm(allow.id, 's1', allowText) !== null)
   assert.ok(store.allowMatch('s9', 'git commit', 'git commit -m x', project), 'the allow rule covers another session of the project')
   assert.equal(store.allowMatch('s9', 'git commit', 'git commit -m x', '/other/ws'), undefined)
+  // MED-3: the project rules must also be VISIBLE, not just honored — the tab
+  // reads rules.view(session), which keyed on the session id alone and hid every
+  // project rule (the user could not see or revoke them). Passing the workspace
+  // root as `project` surfaces them; a different checkout still shows nothing.
+  const s2View = store.view('s2', project)
+  assert.ok(s2View.some((r) => r.id === rule.id), 'the deny rule shows in the view of a session in the project')
+  assert.ok(s2View.some((r) => r.id === allow.id), 'the allow rule shows too')
+  assert.equal(store.view('s2').some((r) => r.scope === 'project'), false, 'without the project key they stay invisible (old behavior)')
+  assert.equal(store.view('s2', '/other/ws').some((r) => r.scope === 'project'), false, 'another checkout shows no project rules')
+  // guard.view() wires the root through sessionRoot, so the tab shows them.
+  const g2 = new VibeGuard(STRICT_TABLE, store, userText)
+  g2.sessionRoot = (sid) => (sid === 's2' ? project : null)
+  assert.ok(g2.view('s2').rules.some((r) => r.id === rule.id), 'guard.view shows the project rule for s2')
+  assert.equal(g2.view('s3').rules.some((r) => r.id === rule.id), false, 'a session with no root sees no project rules')
 })
