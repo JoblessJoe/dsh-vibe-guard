@@ -184,3 +184,87 @@ test('the ask row and the auto-tier row for one call stay ONE row end to end', a
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------------------
+// Issue 4: the maxPerSession cap leaked via sweep — telemetry saw 3 sessions
+// log 64/52/50 reviews against a cap of 50. The cap check used to pass every
+// concurrent call (the counter only moved when a review COMPLETED); the slot
+// is now SPENT at check time, synchronously.
+// ---------------------------------------------------------------------------
+test('issue 4: N simultaneous reviews of one scope cannot exceed the cap', async () => {
+  // The TOCTOU itself: all six calls pass the check before the first review
+  // finishes, so the reviewer must still run at most maxPerSession times.
+  let release!: () => void
+  const held = new Promise<void>((res) => { release = res })
+  let started = 0
+  const r = new Reflector(async () => { started++; await held; return 'allow' }, 3, 3)
+  const input = (fp: string) => ({ scope: 's1', command: `cmd-${fp}`, cls: 'exec', reason: '', userMessages: [] }) as ReviewInput
+  // Built synchronously: every call reaches its check before the first await.
+  const six = Array.from({ length: 6 }, (_, i) => r.justify(input(`fp${i}`), `fp${i}`))
+  release()
+  const verdicts = await Promise.all(six)
+  assert.equal(started, 3, 'the reviewer ran exactly maxPerSession times, not 6')
+  assert.equal(verdicts.filter((v) => v === 'allow').length, 3)
+  assert.equal(verdicts.filter((v) => v === 'ask').length, 3, 'short-circuited calls get ask WITHOUT a review')
+  assert.equal(r.autoReviewAllowed('s1'), false)
+})
+
+test('issue 4: failed reviews keep their slot — failures count toward the cap', async () => {
+  let started = 0
+  const r = new Reflector(async () => { started++; throw new Error('reviewer down') }, 10, 2)
+  const input = { scope: 's1', command: 'x', cls: 'exec', reason: '', userMessages: [] } as ReviewInput
+  assert.equal(await r.justify(input, 'a'), 'ask', 'a failed review reads as ask')
+  assert.equal(await r.justify(input, 'b'), 'ask')
+  assert.equal(started, 2)
+  assert.equal(await r.justify(input, 'c'), 'ask', 'the cap is tripped')
+  assert.equal(started, 2, 'the third call never reached the reviewer')
+  assert.equal(r.autoReviewAllowed('s1'), false)
+  assert.match(r.unavailableReason('s1') ?? '', /2-review limit/)
+})
+
+test('issue 4: reserve spends, release rolls back, a settled review does not double-count', async () => {
+  const r = new Reflector(async () => 'allow', 3, 2)
+  assert.equal(r.reserve('s'), true)
+  assert.equal(r.reserve('s'), true)
+  assert.equal(r.reserve('s'), false, 'the cap is spent at check time')
+  r.release('s') // a review that never ran gives its slot back
+  assert.equal(r.reserve('s'), true)
+  assert.equal(r.reserve('s'), false)
+  assert.match(r.unavailableReason('s') ?? '', /2-review limit/)
+
+  // A pre-reserved justify (the gate reserves, then calls) must not spend twice.
+  const r2 = new Reflector(async () => 'allow', 3, 2)
+  assert.equal(r2.reserve('s'), true)
+  const input = { scope: 's', command: 'x', cls: 'exec', reason: '', userMessages: [] } as ReviewInput
+  assert.equal(await r2.justify(input, 'fp', undefined, undefined, true), 'allow')
+  assert.equal(r2.reserve('s'), true, 'the settled review left exactly ONE slot spent')
+  assert.equal(r2.reserve('s'), false)
+})
+
+test('issue 4: a tripped cap is recorded as a review-cap telemetry event', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vg-telfix-cap-'))
+  try {
+    const dbPath = join(dir, 'telemetry.sqlite')
+    const g = plainGuard()
+    g.reflect = new Reflector(async () => 'ask', 3, 1) // ONE review per session
+    g.autoReview = { enabled: true, classes: new Set(['destructive']) }
+    g.applyTier('auto')
+    g.telemetry = new Telemetry(dbPath)
+    const gate = createGate(g)
+    // The first flagged call spends the only slot (ask verdict → auto-tier deny).
+    const first = await gate(bash('rm -rf ../data', 'c1'), async () => ({ kind: 'deny', reason: 'terminal' }))
+    assert.equal(first.kind, 'deny')
+    // A second, DISTINCT flagged call cannot review: the cap tripped at check time.
+    const second = await gate(bash('rm -rf ../other', 'c2'), async () => ({ kind: 'deny', reason: 'terminal' }))
+    assert.equal(second.kind, 'deny')
+    assert.match(second.reason ?? '', /limit/, 'the agent-facing deny names the tripped cap')
+    g.telemetry.close()
+    const db = new DatabaseSync(dbPath)
+    const caps = db.prepare("SELECT detail FROM events WHERE kind = 'review-cap'").all() as any[]
+    db.close()
+    assert.equal(caps.length, 1, 'exactly one review-cap row for the tripped cap')
+    assert.match(String(caps[0].detail), /review limit/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

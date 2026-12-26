@@ -292,8 +292,14 @@ export class Reflector {
   private escalations = new Map<string, number>()
   /** Consecutive reviewer failures per session (dsh-auto-mode backstop). */
   private failures = new Map<string, number>()
-  /** Total auto-review calls per session (runaway guard). */
+  /** Review slots SPENT per session (runaway guard). Spent at check time —
+   *  a failed review keeps its slot, so failures count toward the cap too. */
   private reviews = new Map<string, number>()
+  /** Slots RESERVED at check time, still in flight (Issue 4). Without this the
+   *  cap is a TOCTOU: the counter only moves when a review COMPLETES, so N calls
+   *  passing `autoReviewAllowed` before the first one finishes all run.
+   *  Never swept, like the cap counters. */
+  private reserved = new Map<string, number>()
 
   constructor(
     public review: Reviewer = async () => 'ask',
@@ -368,17 +374,57 @@ export class Reflector {
     return null
   }
 
+  /**
+   * Reserve ONE review slot for this session, synchronously, at check time
+   * (issue 4). The cap used to be a TOCTOU: `autoReviewAllowed` was consulted
+   * and the counter only moved when a review COMPLETED, so N calls passing the
+   * check before the first one finished all ran — telemetry saw 64/52/50
+   * reviews against a cap of 50. Check + increment is one synchronous step
+   * here; `settle` closes the reservation when the review completes, `release`
+   * rolls it back when the review never runs. A FAILED review keeps its slot:
+   * failures count toward the cap too.
+   */
+  reserve(scope: string): boolean {
+    if (!this.autoReviewAllowed(scope)) return false
+    this.reviews.set(scope, (this.reviews.get(scope) ?? 0) + 1)
+    this.reserved.set(scope, (this.reserved.get(scope) ?? 0) + 1)
+    return true
+  }
+
+  /** Roll a reservation back — the review never ran, so the slot goes back. */
+  release(scope: string): void {
+    const n = this.reserved.get(scope) ?? 0
+    if (n > 0) this.reserved.set(scope, n - 1)
+    this.reviews.set(scope, Math.max(0, (this.reviews.get(scope) ?? 0) - 1))
+  }
+
+  /** A reserved review finished (allowed, refused, or failed): close the
+   *  reservation. The slot itself stays SPENT — spent at check time. */
+  private settle(scope: string): void {
+    const n = this.reserved.get(scope) ?? 0
+    if (n > 1) this.reserved.set(scope, n - 1)
+    else this.reserved.delete(scope)
+  }
+
   /** Reviewer failure tracking: success resets the streak, a failure extends it. */
   noteFailure(scope: string): void {
     this.failures.set(scope, (this.failures.get(scope) ?? 0) + 1)
   }
 
-  noteSuccess(scope: string): void {
+  /** `preReserved`: the slot was already spent by `reserve` at check time, so
+   *  a success does not increment the cap counter again. */
+  noteSuccess(scope: string, preReserved = false): void {
     this.failures.set(scope, 0)
-    this.reviews.set(scope, (this.reviews.get(scope) ?? 0) + 1)
+    if (!preReserved) this.reviews.set(scope, (this.reviews.get(scope) ?? 0) + 1)
   }
 
-  async justify(input: ReviewInput, fp: string, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void): Promise<Verdict> {
+  async justify(input: ReviewInput, fp: string, signal?: AbortSignal, onUsage?: (u: ReviewUsage | null) => void, preReserved = false): Promise<Verdict> {
+    // Without a pre-reserved slot the caller spends one HERE (issue 4): the cap
+    // is a check-time budget, so direct users of justify count against it too.
+    // A tripped cap short-circuits to `ask` WITHOUT touching the reviewer or
+    // storing a verdict — a failed review keeps its slot, so a tripped cap stays
+    // tripped for the rest of the session.
+    if (!preReserved && !this.reserve(input.scope)) return 'ask'
     const withRules = { ...input, rulesheet: input.rulesheet ?? this.rulesheet }
     let d: VerdictDetail
     try {
@@ -391,11 +437,14 @@ export class Reflector {
             ...typeof raw?.failed === 'string' ? { failed: raw.failed } : {} }
       // Unreadable output is a reviewer failure, not a verdict: count it against the backstop.
       if (d.failed !== undefined) this.noteFailure(input.scope)
-      else this.noteSuccess(input.scope)
+      else this.noteSuccess(input.scope, preReserved)
     } catch (e) {
       this.noteFailure(input.scope)
       d = { v: 'ask', reason: null, failed: failureCause(e) }
     }
+    // The reservation is closed either way — success or failure — the slot
+    // stays spent (issue 4: failures count toward the session cap).
+    if (preReserved) this.settle(input.scope)
     // B1: an `ask` verdict is a short dedupe, an `allow` a full-TTL consumable.
     // A FAILED review is stored only so the gate can say "reviewer failure" in the
     // agent's text; peek/take ignore it, so a retry gets a fresh review instead of

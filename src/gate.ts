@@ -422,49 +422,59 @@ export function createGate(guard: VibeGuard) {
     // opaque command reaches the reviewer at ANY class — the model can read the
     // command text even when the parser cannot.
     const commandText = isCommand ? String(args.command ?? '') : call.summary
+    // peekVerdict/shouldReview run BEFORE the reservation: a deduped retry or a
+    // sampled-out call must never spend a slot (issue 4).
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
       && (guard.autoReview.classes.has(call.cls) || call.opaque === true)
-      && guard.reflect.autoReviewAllowed(scope)
       && guard.reflect.shouldReview()
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
-      // Ownership-based: a parallel call in the same session must not have the
-      // in-flight exec replaced under this review (and the delete must not drop
-      // the other call's entry).
-      const ownsExec = !guard.execByScope.has(scope)
-      if (ownsExec) guard.execByScope.set(scope, exec)
-      const rvT0 = performance.now()
-      // Usage travels through the callback, not a shared field: two concurrent
-      // reviews would otherwise attribute each other's tokens.
-      let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
-      try {
-        const v = await guard.reflect.justify({
-          scope,
-          command: commandText,
-          cls: call.cls,
-          reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
-          // Subagent sessions have no user messages of their own; the reviewer
-          // follows the parent chain instead (Jo, 2026-12-17).
-          ...userMessagesFor(guard, scope, session),
-          // B8: carry THIS call's exec so the reviewer reads its own session
-          // header, not a shared scope slot a concurrent call could swap.
-          exec,
-        }, call.fingerprint, exec.signal, (u) => { usage = u })
-        guard.telemetry?.event('reviewer-verdict', scope, {
-          verdict: v, latencyMs: Math.round(performance.now() - rvT0),
-          cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
-          failed: guard.reflect.peekFailure(scope, call.fingerprint),
-          tokens: usage,
-        })
-        if (v === 'allow') {
-          guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
-            reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
-          chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, call.fingerprint))}`, false)
-          return allowOrBlockEscalation(true)
+      // Reserve the slot HERE, synchronously, before the await (issue 4): the old
+      // autoReviewAllowed gate moved the cap counter only when a review COMPLETED,
+      // so N calls passing the check before the first finished all ran (telemetry:
+      // 64/52/50 reviews against a cap of 50). A tripped cap falls through to the
+      // auto-tier deny block below, which names the reason in the agent's text.
+      if (!guard.reflect.reserve(scope)) {
+        guard.telemetry?.event('review-cap', scope, { reason: guard.reflect.unavailableReason(scope) })
+      } else {
+        // Ownership-based: a parallel call in the same session must not have the
+        // in-flight exec replaced under this review (and the delete must not drop
+        // the other call's entry).
+        const ownsExec = !guard.execByScope.has(scope)
+        if (ownsExec) guard.execByScope.set(scope, exec)
+        const rvT0 = performance.now()
+        // Usage travels through the callback, not a shared field: two concurrent
+        // reviews would otherwise attribute each other's tokens.
+        let usage: { input: number; output: number; total: number; cacheRead: number | null } | null = null
+        try {
+          const v = await guard.reflect.justify({
+            scope,
+            command: commandText,
+            cls: call.cls,
+            reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
+            // Subagent sessions have no user messages of their own; the reviewer
+            // follows the parent chain instead (Jo, 2026-12-17).
+            ...userMessagesFor(guard, scope, session),
+            // B8: carry THIS call's exec so the reviewer reads its own session
+            // header, not a shared scope slot a concurrent call could swap.
+            exec,
+          }, call.fingerprint, exec.signal, (u) => { usage = u }, true)
+          guard.telemetry?.event('reviewer-verdict', scope, {
+            verdict: v, latencyMs: Math.round(performance.now() - rvT0),
+            cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+            failed: guard.reflect.peekFailure(scope, call.fingerprint),
+            tokens: usage,
+          })
+          if (v === 'allow') {
+            guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
+              reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
+            chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, call.fingerprint))}`, false)
+            return allowOrBlockEscalation(true)
+          }
+          // An `ask` verdict is stored by justify() with a TTL: a retry of the same
+          // command reuses it via takeVerdict above instead of paying for a second review.
+        } finally {
+          if (ownsExec) guard.execByScope.delete(scope)
         }
-        // An `ask` verdict is stored by justify() with a TTL: a retry of the same
-        // command reuses it via takeVerdict above instead of paying for a second review.
-      } finally {
-        if (ownsExec) guard.execByScope.delete(scope)
       }
     }
 
@@ -797,16 +807,25 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     return reject('auto-approval classifier', classifierHeadHere())
   }
 
-  // Backstop: reviewer disabled, route broken, runaway session, or the
-  // frequency knob sampled this call out — block outright. There is no prompt
-  // to fall back to in the auto tier.
+  // Backstop: reviewer disabled, route broken, or the frequency knob sampled
+  // this call out — block outright. There is no prompt to fall back to in the
+  // auto tier. (The cap check moved out of here into the reservation below:
+  // `autoReviewAllowed` at check time was a TOCTOU — issue 4.)
   if (guard.autoReview === null || guard.autoReview.enabled !== true
-    || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)
+    || guard.reflect === null
     || !guard.reflect.shouldReview()) {
     const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
     return reject('deterministic policy', off !== null
       ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed`
       : 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
+  }
+
+  // Reserve the slot HERE, synchronously, before the await (issue 4) — the cap
+  // is a check-time budget, so concurrent escalations cannot overshoot it.
+  if (!guard.reflect.reserve(scope)) {
+    const off = guard.reflect.unavailableReason(scope)
+    guard.telemetry?.event('review-cap', scope, { reason: off })
+    return reject('deterministic policy', `the auto-approval classifier is off for this session (${off ?? 'no reviewer is available'}), so this flagged call could not be reviewed`)
   }
 
   // The reviewer decides. It sees ONLY the user's typed messages and this bare
@@ -830,7 +849,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
       // B8: carry this call's agent so the reviewer reads its own session
       // header instead of a shared slot a concurrent call could swap.
       exec: { agent: req.agent },
-    }, verdictFp, req.signal, (u) => { usage = u })
+    }, verdictFp, req.signal, (u) => { usage = u }, true)
   } finally {
     if (ownsExec) guard.execByScope.delete(scope)
   }
