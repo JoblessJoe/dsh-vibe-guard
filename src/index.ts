@@ -152,19 +152,15 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * was caused by a rule the user no longer wants — or when the user wants a new rule.
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
-/** The shared body. Tier-neutral; how the reviewer judges + the rulesheet. */
-const GUIDE_REST = `The reviewer checks a standing RULESHEET of allow/deny rules first, then asks one question: is this call needed to finish the user's task, and is it destructive in an unknown way? Needed and not newly-destructive → it runs. Otherwise → blocked. The user is never asked; they only see what you tell them.
+/** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
+const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
 
-Rulesheet: the user edits it in their profile config (autoReview.rulesheet). Propose rule edits (which line) when a block was a rule the user no longer wants, or when the user states a standing preference; apply only after they confirm. Your own memory-directory writes are always allowed.`
-
-/** The auto-tier head: what the setting is and how it changes your workflow. */
-const GUIDE_AUTO_HEAD = `Your permission setting is VIBE GUARD, auto tier: automatic approvals between the sandbox (workspace-write) and full access. Work autonomously — never wait on approvals, never tell the user "you'll get an approval prompt". Flagged calls are approved or blocked INDEPENDENTLY OF THE USER by a reviewer LLM (the "Approval prompts are enabled" line in your context is just this pipeline). Only two flows do reach the user: rulesheet-rule confirmations and unpre-approved sandbox escalations.
-
-A block saying "Blocked by Vibe Guard ... NOT by the user" is the reviewer's verdict, not a rejection — don't retry or work around it; if the user should decide, ask them.
+/** The auto-tier head: no prompts exist; a block means finish the turn and ask. */
+const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — flagged calls are judged by a reviewer LLM against your task. When a call is BLOCKED: finish your turn, tell the user what you planned and why it was blocked, and ask; if they approve, continue — their approval survives the reviewer's check. Never promise a prompt or wait for one. ("Blocked by Vibe Guard ... NOT by the user" = the reviewer's verdict, not a rejection; don't work around it.) Rule confirmations and explicit sandbox-escalation requests are the only things that do reach the user.
 ` + GUIDE_REST
 
 /** The ask-tier head: prompts are literal here. */
-const GUIDE_ASK_HEAD = `Your permission setting is VIBE GUARD, ask tier: the guard is installed but NOT auto-reviewing. Flagged calls become real approval prompts to the user, so you may tell them one is coming. A block saying "Blocked by Vibe Guard ... NOT by the user" is still a guard verdict, not a rejection.
+const GUIDE_ASK_HEAD = `Vibe Guard ask tier: guard on, NO auto-review — flagged calls become real approval prompts to the user; you may tell them one is coming.
 ` + GUIDE_REST
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
