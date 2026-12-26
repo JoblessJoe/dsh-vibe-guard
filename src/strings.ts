@@ -53,3 +53,29 @@ export const OWN_STORE = 'the agent\'s own store (memory, telemetry, audit logs)
  * side keeps its own window. (Code review 2026-12-26, JUST-NAMING-IT 10.)
  */
 export const NEGATION_SOURCE = String.raw`\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b`
+
+/** The escalation tool's registered name. `reflect.ts` re-exports it (gate.ts
+ *  and the tests import it from there); it lives here so `SECRETS_HINT` below
+ *  can interpolate it without reflect.ts → strings.ts becoming circular
+ *  (code review 2026-12-26, GROUP B). */
+export const ESCALATE_TOOL = 'vibe_guard_escalate'
+
+/**
+ * The block text a secrets-tier read produces. policy.ts imports this directly;
+ * it used to live in reflect.ts and forced a policy → reflect import that only
+ * existed for one string.
+ */
+export const SECRETS_HINT =
+  `This touches a secrets path. The LLM reviewer decides whether this read serves the user's task. If it is refused and truly needed, call ${ESCALATE_TOOL} with the exact command and your reason: that asks the user. Do not retry another way.`
+
+/**
+ * Sanctioned alternatives for a blocked network call, keyed by what the call was
+ * trying to do (network.ts `suggestedAlternative`). A denial that names the
+ * alternative measurably improves model behaviour, so the strings live with the
+ * other shared copy rather than inside network.ts's decision logic.
+ */
+export const NETWORK_ALTERNATIVES = {
+  search: 'use the dsh web_search tool, then web_fetch a specific result',
+  github: 'use the project-context code search, or ask the user to add github.com to the allowlist',
+  generic: 'ask the user to add this domain to the per-session allowlist, or work from a local copy',
+} as const

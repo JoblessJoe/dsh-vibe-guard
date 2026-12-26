@@ -7,7 +7,7 @@
  * @module dsh-vibe-guard/policy
  */
 
-import { SECRETS_HINT } from './reflect.ts'
+import { SECRETS_HINT } from './strings.ts'
 import { normalizeHost, splitCommand, words, type EffectClass } from './classifier.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
 import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'

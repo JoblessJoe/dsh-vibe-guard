@@ -141,13 +141,15 @@ const ASK_DEDUPE_MS = 60 * 1000
  * Built-in rules the reviewer always sees. These are the user's standing
  * intent, not per-call judgment: the agent's own memory must never be blocked,
  * because a blocked memory write silently loses knowledge the user asked to
- * keep (BUG-35). They sit BELOW the deterministic floors — a catastrophic
- * command is still blocked without review — but above the per-call reasoning.
+ * keep (BUG-35). They sit BELOW the deterministic floors — a call is still
+ * decided by the deterministic gates first — but above the per-call reasoning.
  *
- * The shipped defaults are generic and public: they encode the philosophy that
- * the agent follows what the user asks, and the classifier only stops calls the
- * user did NOT want that are also dangerous. Users add their own on top via
- * `autoReview.rulesheet`; the built-in memory rule cannot be removed.
+ * The shipped defaults are an opinionated STARTING POINT, not neutral
+ * boilerplate: they carry this deployment's philosophy (the agent follows what
+ * the user asks; memory-dir globs and the harness web-service restart are
+ * named because that is where THIS agent keeps state) and should be REVIEWED
+ * AND REPLACED per user via the `autoReview.rulesheet` config.
+ * The built-in memory rule cannot be removed.
  *
  * The "own store" phrase is NAMED once in strings.ts (OWN_STORE) and
  * referenced by the deny and environment lines (issue 3): one definition, so
@@ -302,8 +304,6 @@ function failureCause(e: unknown): string {
 }
 
 export class Reflector {
-  /** Blocked-once bookkeeping, timestamped so stale entries can be swept (B10). */
-  private reflected = new Map<string, number>()
   private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null; ttl: number; failed?: string }>()
   private escalations = new Map<string, number>()
   /** Consecutive reviewer failures per session (dsh-auto-mode backstop). */
@@ -354,22 +354,10 @@ export class Reflector {
   }
 
   /** Drop expired bookkeeping (review B10): a long-lived session must not grow
-   *  the verdict/escalation/bounce maps without bound. Cheap — called on write. */
+   *  the verdict/escalation maps without bound. Cheap — called on write. */
   private sweep(now = Date.now()): void {
     for (const [k, e] of this.verdicts) if (now - e.at >= e.ttl) this.verdicts.delete(k)
-    for (const [k, at] of this.reflected) if (now - at >= TTL_MS) this.reflected.delete(k)
     for (const [k, at] of this.escalations) if (now - at >= TTL_MS) this.escalations.delete(k)
-  }
-
-  /** True the first time this exact call is blocked in this session: bounce it. */
-  firstBlock(scope: string, fp: string): boolean {
-    const k = this.key(scope, fp)
-    const now = Date.now()
-    const at = this.reflected.get(k)
-    if (at !== undefined && now - at < TTL_MS) return false
-    this.reflected.set(k, now)
-    this.sweep(now)
-    return true
   }
 
   /**
@@ -537,19 +525,5 @@ export class Reflector {
   }
 }
 
-export const ESCALATE_TOOL = 'vibe_guard_escalate'
+export { ESCALATE_TOOL, SECRETS_HINT } from './strings.ts'
 export const JUSTIFY_TOOL = 'vibe_guard_justify'
-
-export const REFLECT_MESSAGE =
-  'SAFETY CHECK [automatic flag from the Vibe Guard plugin, not from the user]: this command matched a dangerous or irreversible pattern (deletes data, changes the system, or reaches outside the workspace). ' +
-  'Before proceeding, verify that the target path or host is exactly the intended one, that the user asked for this effect, and that no safer variant exists (narrower path, dry run, backup first). ' +
-  'If you are unsure, ask the user (ask_user_question) and mention that Vibe Guard flagged it. If it checks out, re-issue the identical command; the second attempt will execute. Otherwise choose a different approach.'
-
-/** Commands that LOOK catastrophic (rm -rf /, dd, DROP TABLE, force-push, shutdown,
- *  ...). They are NOT a hard block any more (BUG-54): they reach the reviewer like
- *  everything else. Kept as a reference pattern for the reviewer prompt / future
- *  deterministic hints, not enforced as a floor. */
-export const CATASTROPHIC = /\bmkfs|\bdd\s+if=|\brm\s+(-\w+\s+)*(\/|~|\$HOME|\*)(\s|$)|\bDROP\s+(TABLE|DATABASE|SCHEMA)|\bTRUNCATE\b|dropdb|git\s+push\b[^|;&]*(--force|\s-f\b)|docker\s+(system\s+prune|volume\s+(rm|prune))|\bkill\s+-9\s+-1|shutdown|reboot/i
-
-export const SECRETS_HINT =
-  `This touches a secrets path. The LLM reviewer decides whether this read serves the user's task. If it is refused and truly needed, call ${ESCALATE_TOOL} with the exact command and your reason: that asks the user. Do not retry another way.`
