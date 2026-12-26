@@ -199,12 +199,15 @@ export function createGate(guard: VibeGuard) {
       const sid = exec.agent?.session?.id ?? 'session:anonymous'
       const cwd = exec.agent?.session?.header?.cwd ?? process.cwd()
       const target = String(a.command ?? '')
-      const fp = classify('bash', { command: target }, cwd, (p) => resolvePath(p)).fingerprint
+      // LOW-12: record the target's REAL class (the classifier computed it), not
+      // a hardcoded 'destructive' — an escalate target that classifies as, say,
+      // network or secrets must keep its class in the audit row.
+      const call = classify('bash', { command: target }, cwd, (p) => resolvePath(p))
       if (exec.callId !== undefined) {
-        guard.commandByCall.set(exec.callId, { command: target, cls: 'destructive', scope: sid, fingerprint: fp })
+        guard.commandByCall.set(exec.callId, { command: target, cls: call.cls, scope: sid, fingerprint: call.fingerprint })
         guard.requestsByCall.set(exec.callId, {
           tool: exec.name, capability: capabilityFor('rule-write', null), scope: sid, host: null,
-          fingerprint: `escalate:${fp}`, escalate: fp,
+          fingerprint: `escalate:${call.fingerprint}`, escalate: call.fingerprint,
         })
       }
       return { kind: 'ask', reason: `escalate: the agent asks to run a blocked command: ${target} — its reason: ${String(a.reason ?? '(none)')}` }
