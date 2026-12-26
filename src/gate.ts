@@ -175,7 +175,13 @@ export interface AutoTierSite {
 }
 
 /** Record one blocked auto-tier call: a single audit row plus the guard-voice
- *  deny reason the caller hands the agent (never the harness's "user rejected"). */
+ *  deny reason the caller hands the agent (never the harness's "user rejected").
+ *  Also records the reason against the callId in `guard.denialReasons` (R5):
+ *  autoDecisions and chatNotes are capped with oldest-drops, so under load a
+ *  rejection's entry could be evicted before post-execute and the rewriter
+ *  would fall through to the harness's "the user rejected ..." synthesis. This
+ *  map is the voice survivor — only rejections land in it, and the rewriter
+ *  consumes the entry once the voice has been delivered. */
 export function recordBlocked(site: AutoTierSite & { decider: string; head: string }): string {
   site.guard.audit.record({
     id: site.callId ?? crypto.randomUUID(), at: Date.now(), session: site.scope,
@@ -185,7 +191,15 @@ export function recordBlocked(site: AutoTierSite & { decider: string; head: stri
     provenance: site.provenance,
     ...(site.latencyMs !== undefined ? { latencyMs: site.latencyMs } : {}),
   })
-  return classifierDenyReason(site.decider, site.head)
+  const agentReason = classifierDenyReason(site.decider, site.head)
+  if (site.callId !== undefined) {
+    if (site.guard.denialReasons.size > 500) {
+      const oldest = site.guard.denialReasons.keys().next()
+      if (!oldest.done) site.guard.denialReasons.delete(oldest.value)
+    }
+    site.guard.denialReasons.set(site.callId, agentReason)
+  }
+  return agentReason
 }
 
 /** Record one allowed auto-tier call: exactly one audit row with the FINAL outcome. */
@@ -994,7 +1008,20 @@ export function createDenialRewriter(guard: VibeGuard) {
       guard.chatNotes.delete(callId)
       if (entry !== undefined && entry.outcome === 'rejected' && result?.isError === true) {
         guard.autoDecisions.delete(callId)
+        guard.denialReasons.delete(callId)
         return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(entry.reason)] }
+      }
+      // R5 (review LOW-10): autoDecisions/chatNotes are capped with oldest
+      // drops, so under load a rejection's entry can be evicted BEFORE
+      // post-execute. Without a fallback the rewriter would hand the harness's
+      // synthesized "the user rejected ..." through — the BUG-55 regression the
+      // cache exists to prevent. `denialReasons` (written by recordBlocked, the
+      // single voice) is the survivor: when it still holds this call's reason,
+      // the guard voice wins and the entry is consumed once.
+      const survivor = guard.denialReasons.get(callId)
+      if (entry === undefined && survivor !== undefined && result?.isError === true) {
+        guard.denialReasons.delete(callId)
+        return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(survivor)] }
       }
       const parts = Array.isArray(result?.content) ? result.content : []
       return { kind: 'accept', content: [text(`${CHAT_TAG} blocked`), ...parts] }
@@ -1003,7 +1030,15 @@ export function createDenialRewriter(guard: VibeGuard) {
     // note (self-approving tools like plugin_manager): classifier voice, once.
     if (entry !== undefined && entry.outcome === 'rejected' && result?.isError === true) {
       guard.autoDecisions.delete(callId)
+      guard.denialReasons.delete(callId)
       return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(entry.reason)] }
+    }
+    // R5: the note AND the per-call entry are both gone (evicted) — the survivor
+    // map still carries the guard voice for this callId.
+    const survivor = guard.denialReasons.get(callId)
+    if (survivor !== undefined && result?.isError === true) {
+      guard.denialReasons.delete(callId)
+      return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(survivor)] }
     }
     // A flagged call the reviewer (or the user's own typed messages) allowed:
     // it ran — append the one-line feedback, marker last, content untouched.

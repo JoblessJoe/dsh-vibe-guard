@@ -91,6 +91,33 @@ test('the post-execute rewriter replaces the harness "user rejected" text, once'
   assert.equal(pass.kind, 'accept')
 })
 
+test('R5: an evicted rejection still speaks in the guard voice, never "the user rejected"', async () => {
+  // LOW-10: autoDecisions/chatNotes are capped (500, oldest drops), so under
+  // load a rejected call's entry can be evicted BEFORE post-execute. The
+  // rewriter must then fall back to the guard voice (denialReasons, written by
+  // recordBlocked) instead of passing the harness's synthesized text through.
+  const g = core(STRICT_TABLE, async () => ({ v: 'ask', reason: 'out of scope' }))
+  g.commandByCall.set('c1', { command: 'rm -rf /tmp/x', cls: 'destructive', scope: 's1', fingerprint: 'fp1' })
+  await decideAutoTier(g, { toolName: 'bash', callId: 'c1', reason: 'flagged', agent: { session } }, 's1')
+  assert.ok(g.denialReasons.has('c1'), 'the rejection recorded its voice in the survivor map')
+  // Simulate the eviction: the capped maps dropped the entry, the survivor kept it.
+  g.autoDecisions.delete('c1')
+  g.chatNotes.delete('c1')
+  const rewriter = createDenialRewriter(g)
+  const harnessResult = { isError: true, content: [{ type: 'text', text: 'the user rejected tool "bash"' }] }
+  const out = await rewriter({ callId: 'c1' }, harnessResult, async () => ({ kind: 'accept' }))
+  assert.equal(out.kind, 'block')
+  const text = out.feedback.map((b: any) => b.text).join(' ')
+  assert.match(text, /Blocked by Vibe Guard/)
+  assert.match(text, /NOT by the user/)
+  assert.match(text, /out of scope/, 'the classifier reason survives the eviction')
+  assert.doesNotMatch(text, /the user rejected/)
+  assert.equal(g.denialReasons.has('c1'), false, 'the survivor is consumed once')
+  // After consumption there is no voice left: the result passes through.
+  const pass = await rewriter({ callId: 'c1' }, harnessResult, async () => ({ kind: 'accept' }))
+  assert.equal(pass.kind, 'accept')
+})
+
 // ---------------------------------------------------------------------------
 // The gate: sandbox-escalation retries in the auto tier
 // ---------------------------------------------------------------------------

@@ -122,6 +122,19 @@ export class VibeGuard {
    */
   readonly autoDecisions = new Map<string, { outcome: 'allowed-once' | 'rejected'; reason: string }>()
   /**
+   * callId → the FINAL guard-voice denial reason (R5 / review LOW-10). Written
+   * once per rejection by recordBlocked (the single voice every auto-tier
+   * block goes through) and consumed by the post-execute rewriter. This map is
+   * the eviction survivor: autoDecisions and chatNotes are capped with
+   * oldest-drops, so under load a rejected call's entry could be evicted
+   * BEFORE post-execute, and the rewriter would then fall through to the
+   * harness's synthesized "the user rejected ..." text — the BUG-55 regression
+   * the cache exists to prevent. Only rejections land here, so the cap (500
+   * rejections inside the deny→post-execute window) is far harder to hit than
+   * the per-call maps'.
+   */
+  readonly denialReasons = new Map<string, string>()
+  /**
    * callId → the ONE chat feedback line for a call the guard decided (reviewer
    * allow, deterministic allow, or block), for the post-execute rewriter to
    * append to the tool result — so the agent AND the user see what happened.
