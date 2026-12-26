@@ -161,7 +161,9 @@ The rulesheet is editable by the user at any time, in their profile config (auto
 
 The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.
 
-Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.`
+Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.
+
+At the auto tier NOTHING you trigger ever reaches the user as an approval prompt: calls the guard would otherwise ask about — including sandbox escalations (sandbox_permissions + justification) — are resolved here by the classifier and either run or are blocked without the user seeing anything. Your runtime context's "Approval prompts are enabled in this session" line describes this pipeline, not a prompt reaching the user. So never tell the user "you'll get an approval prompt" — just run the command, or report the block in your own words.`
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
