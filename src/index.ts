@@ -151,7 +151,11 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * them at any time, and that it should PROPOSE an edit when a block was caused by a rule the
  * user no longer wants — or when the user wants a new rule. It changes no decision.
  */
-const RULESHEET_AGENT_GUIDE = `Vibe Guard auto-approval: dangerous tool calls are reviewed by a safety classifier before they run. It checks a standing RULESHEET of allow / deny / environment rules FIRST, then judges the call against what the user asked.
+const RULESHEET_AGENT_GUIDE = `Your permission setting is VIBE GUARD, auto tier. It is an automatic approval layer that sits between the file sandbox (workspace-write) and full access: you work fully autonomously, without approval prompts to the user and without getting stuck waiting on them, while the guard catches the calls that could break things. Dangerous calls do not stop the user — a separate reviewer LLM judges each one.
+
+How the reviewer works: for any call it flags, a second model call decides whether that call is needed to finish the user's task and whether it is destructive in an unknown way. Needed and not newly-destructive → it runs. Otherwise → it is blocked in the guard's voice. The user is never asked; they only see what you tell them.
+
+The reviewer first checks a standing RULESHEET of allow / deny / environment rules, then judges the call against what the user asked.
 
 The rulesheet is editable by the user at any time, in their profile config (autoReview.rulesheet). You should help keep it accurate:
 - If a call was blocked by a deny rule the user no longer wants, or the user just allowed something a deny rule covers, PROPOSE the exact rule edit (which section, which line) and apply it only after the user confirms.
