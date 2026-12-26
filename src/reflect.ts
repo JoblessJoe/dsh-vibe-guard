@@ -75,6 +75,46 @@ export interface ReviewUsage {
 }
 
 /**
+ * The route a review call runs on. `provider`/`model` are the resolved pair;
+ * `reasoningEffort` is adapter-owned and carried only when configured.
+ */
+export interface ReviewRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+/**
+ * Resolve the reviewer's model route. PRECEDENCE: the configured
+ * `autoReview.provider`/`model` pin the review to a dedicated route (a spare
+ * small model on a box with VRAM to spare) — each field independently; an
+ * unset or blank configured field falls back to the session's own route, read
+ * from the execution's request header. Unresolved (neither configured nor on
+ * the session header) throws: the reviewer has no route, and the failure is
+ * counted against the backstop like any other.
+ *
+ * Pure so the precedence is testable without the harness runtime.
+ */
+export function resolveReviewRoute(
+  configured: { provider?: string; model?: string; reasoningEffort?: string },
+  header?: { config?: { provider?: string; model?: string } } | undefined,
+): ReviewRoute {
+  const pick = (a: string | undefined, b: string | undefined): string | undefined => {
+    const t = typeof a === 'string' ? a.trim() : ''
+    if (t !== '') return t
+    const u = typeof b === 'string' ? b.trim() : ''
+    return u !== '' ? u : undefined
+  }
+  const provider = pick(configured.provider, header?.config?.provider)
+  const model = pick(configured.model, header?.config?.model)
+  if (provider === undefined || model === undefined) {
+    throw new Error('no model route is configured for the reviewer')
+  }
+  const effort = typeof configured.reasoningEffort === 'string' ? configured.reasoningEffort.trim() : ''
+  return effort !== '' ? { provider, model, reasoningEffort: effort } : { provider, model }
+}
+
+/**
  * The reviewer. `onUsage` reports the call's token usage as soon as it is known;
  * usage travels through the callback (never a shared field) so two concurrent
  * reviews cannot attribute each other's tokens.
@@ -261,7 +301,31 @@ export class Reflector {
     public maxPerSession = 50,
     /** Standing rules merged into every review input. Defaults to the built-ins. */
     public rulesheet: Rulesheet = BUILTIN_RULES,
+    /**
+     * Frequency knob: what fraction of the FLAGGED calls the reviewer sees.
+     * Default 1 = today's behavior (every flagged call is reviewed). A value
+     * in (0,1) reviews only that proportion — a skipped call is not judged
+     * softer, it blocks like any unreviewed deterministic refusal. 0 turns
+     * the reviewer off entirely (same effect as `enabled: false`, kept as a
+     * knob of the frequency axis). The roll is per-call, not per-fingerprint:
+     * a retry of a skipped command may land on a review or not, and reviewed
+     * verdicts dedupe normally. The gate consults `shouldReview` before
+     * spending a model call; the manual `vibe_guard_justify` tool is never
+     * sampled (it is a deliberate one-off).
+     */
+    public sampleRate = 1,
   ) {}
+
+  /**
+   * Does a flagged call merit a review? The Reflector owns the frequency
+   * policy because it owns the other frequency knobs (maxPerSession, failure
+   * streak). Deterministic and cheap — no I/O.
+   */
+  shouldReview(): boolean {
+    if (this.sampleRate >= 1) return true
+    if (this.sampleRate <= 0) return false
+    return Math.random() <= this.sampleRate
+  }
 
   private key(scope: string, fp: string): string {
     return `${scope}\0${fp}`

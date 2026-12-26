@@ -375,6 +375,7 @@ export function createGate(guard: VibeGuard) {
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
       && (guard.autoReview.classes.has(call.cls) || call.opaque === true)
       && guard.reflect.autoReviewAllowed(scope)
+      && guard.reflect.shouldReview()
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
       // Ownership-based: a parallel call in the same session must not have the
       // in-flight exec replaced under this review (and the delete must not drop
@@ -744,10 +745,12 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     return reject('auto-approval classifier', classifierHeadHere())
   }
 
-  // Backstop: reviewer disabled, route broken, or runaway session — block
-  // outright. There is no prompt to fall back to in the auto tier.
+  // Backstop: reviewer disabled, route broken, runaway session, or the
+  // frequency knob sampled this call out — block outright. There is no prompt
+  // to fall back to in the auto tier.
   if (guard.autoReview === null || guard.autoReview.enabled !== true
-    || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)) {
+    || guard.reflect === null || !guard.reflect.autoReviewAllowed(scope)
+    || !guard.reflect.shouldReview()) {
     const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
     return reject('deterministic policy', off !== null
       ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed`

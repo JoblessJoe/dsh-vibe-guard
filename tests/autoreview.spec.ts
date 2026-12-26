@@ -12,16 +12,16 @@ import assert from 'node:assert/strict'
 import { ToolExecutionPipeline } from '$DSH_SRC/packages/core/tools/lib/pipeline.js'
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
-import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
+import { Reflector, resolveReviewRoute, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive']
 
-function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>, reflectorOpts?: { maxConsecutiveFailures?: number; maxPerSession?: number }, approvalOutcome = 'unavailable') {
+function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>, reflectorOpts?: { maxConsecutiveFailures?: number; maxPerSession?: number; sampleRate?: number }, approvalOutcome = 'unavailable', classes: string[] = CLASSES) {
   const core = new VibeGuard(STRICT_TABLE, null, new UserTextTracker())
-  core.reflect = new Reflector(reviewer, reflectorOpts?.maxConsecutiveFailures ?? 3, reflectorOpts?.maxPerSession ?? 50)
-  core.autoReview = { enabled: true, classes: new Set(CLASSES) }
+  core.reflect = new Reflector(reviewer, reflectorOpts?.maxConsecutiveFailures ?? 3, reflectorOpts?.maxPerSession ?? 50, undefined, reflectorOpts?.sampleRate ?? 1)
+  core.autoReview = { enabled: true, classes: new Set(classes) }
   const listeners: Array<[string, (arg: any, next: () => Promise<any>) => Promise<any>]> = []
 
   const ctx = {
@@ -218,4 +218,97 @@ test('a rulesheet allow rule lets the reviewer wave a normally-blocked call thro
   // is in the default review set); the rulesheet allow rule waves it through.
   const out = await h.run('write', { file_path: '/home/u/other/deploy-target.txt' })
   assert.equal(out.kind, 'dispatch', 'the allow rule in the rulesheet waved the call through')
+})
+
+// --- the reviewer route: configured pin vs the session's own route ------------
+
+test('resolveReviewRoute: unset config = the session route', () => {
+  const r = resolveReviewRoute({}, { config: { provider: 'spare', model: 'small-model' } })
+  assert.deepEqual(r, { provider: 'spare', model: 'small-model' })
+})
+
+test('resolveReviewRoute: a configured pin wins over the session route, per field', () => {
+  const header = { config: { provider: 'main', model: 'big-model' } }
+  assert.deepEqual(resolveReviewRoute({ provider: 'spare', model: 'small-model' }, header),
+    { provider: 'spare', model: 'small-model' }, 'a full pin routes the review to the dedicated model')
+  assert.deepEqual(resolveReviewRoute({ model: 'small-model' }, header),
+    { provider: 'main', model: 'small-model' }, 'model-only pin keeps the session provider')
+  assert.deepEqual(resolveReviewRoute({ provider: 'spare' }, header),
+    { provider: 'spare', model: 'big-model' }, 'provider-only pin keeps the session model')
+})
+
+test('resolveReviewRoute: blank config fields fall back; reasoningEffort is carried only when set', () => {
+  const header = { config: { provider: 'main', model: 'big-model' } }
+  assert.deepEqual(resolveReviewRoute({ provider: '  ', model: 'small-model' }, header),
+    { provider: 'main', model: 'small-model' })
+  const full = resolveReviewRoute({ provider: 'spare', model: 'small', reasoningEffort: 'low' }, header)
+  assert.deepEqual(full, { provider: 'spare', model: 'small', reasoningEffort: 'low' })
+  assert.equal(resolveReviewRoute({ provider: 'spare', model: 'small' }, header).reasoningEffort, undefined,
+    'an unset effort is not invented')
+})
+
+test('resolveReviewRoute: no route anywhere throws (counted by the backstop, not silently asked)', () => {
+  assert.throws(() => resolveReviewRoute({}, undefined), /no model route/)
+  assert.throws(() => resolveReviewRoute({}, { config: { provider: 'main' } }), /no model route/)
+})
+
+// --- frequency knobs: sampleRate ----------------------------------------------
+
+test('sampleRate 0: the reviewer never fires, flagged calls block without a review', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'allow' }, { sampleRate: 0 })
+  const out = await h.run('write', { file_path: '/home/u/other/x.ts' })
+  assert.equal(calls, 0, 'no review was paid for')
+  assert.equal(out.kind, 'post-result', 'the flagged call blocks like an unreviewed deterministic refusal')
+  assert.match(textOf(out.result), /Blocked by Vibe Guard/)
+})
+
+test('sampleRate 1: every flagged call is reviewed (default, today\'s behavior)', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'allow' }, { sampleRate: 1 })
+  for (let i = 0; i < 3; i++) await h.run('write', { file_path: `/home/u/other/x${i}.ts` }, `c${i}`)
+  assert.equal(calls, 3)
+})
+
+test('sampleRate between 0 and 1 reviews a fraction of the flagged calls', async () => {
+  // Deterministic by construction: every `shouldReview` roll for one call is the
+  // SAME verdict (Math.random is stubbed per-call, not per-roll), so a call is
+  // either reviewed end-to-end or skipped end-to-end. The knob gates; it must
+  // not change what a reviewed call does.
+  const real = Math.random
+  try {
+    const rolls: number[] = []
+    Math.random = () => { rolls.push(roll()); return rolls[rolls.length - 1] }
+    let n = 0
+    function roll(): number { return n++ % 2 === 0 ? 0.0 : 0.99 }
+    let calls = 0
+    const h = harness(async () => { calls++; return 'allow' }, { sampleRate: 0.5 })
+    for (let i = 0; i < 4; i++) await h.run('write', { file_path: `/home/u/other/x${i}.ts` }, `c${i}`)
+    assert.equal(calls, 2, 'half of the flagged calls were reviewed, half skipped')
+    assert.equal(h.core.audit.view('s1').filter((d) => d.provenance === 'reviewer').length, 2)
+    assert.equal(h.core.audit.view('s1').filter((d) => d.outcome === 'deny').length, 2,
+      'a skipped call blocks in the deterministic voice')
+  } finally {
+    Math.random = real
+  }
+})
+
+test('a class outside the configured set is never reviewed', async () => {
+  let calls = 0
+  // `destructive` is in CLASSES; `secrets` is not.
+  const h = harness(async () => { calls++; return 'allow' }, undefined, 'unavailable', ['network', 'outside-workspace'])
+  const out = await h.run('bash', { command: 'cat ~/.ssh/id_rsa' })
+  assert.equal(calls, 0, 'the disabled class reaches no reviewer')
+  assert.equal(out.kind, 'post-result', 'it blocks without a review')
+  assert.match(textOf(out.result), /outside the reviewer's configured scope|deterministic policy/)
+})
+
+test('budget exhausted (maxPerSession) → no more reviews, blocks continue', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'allow' }, { maxPerSession: 1 })
+  const a = await h.run('write', { file_path: '/home/u/other/a.ts' }, 'c1')
+  const b = await h.run('write', { file_path: '/home/u/other/b.ts' }, 'c2')
+  assert.equal(calls, 1, 'the budget was spent once')
+  assert.equal(a.kind, 'dispatch', 'the reviewed call was allowed')
+  assert.equal(b.kind, 'post-result', 'past the budget the flagged call blocks without a review')
 })

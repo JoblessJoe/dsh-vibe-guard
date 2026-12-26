@@ -54,16 +54,36 @@ export interface Route {
   handle: (request: Request) => Promise<Response>
 }
 
+/** A per-session reviewer route pin, as accepted by the review-route route. */
+export interface RoutePin {
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+}
+
+/** Read/write seam for the per-session reviewer route pin (see buildRoutes). */
+export interface RouteControl {
+  /** The pin for one session, or null when it reviews on the deployment default. */
+  get: (sessionId: string) => RoutePin | null
+  /** Set (or, with null, clear) the pin. `current` maps to the requesting session id when known. */
+  set: (sessionId: string, pin: RoutePin | null) => void
+}
+
 /**
  * @param guard - the policy core.
  * @param applyTier - moves the TWO REAL KNOBS for a session
  *   (`setSandboxMode` + `setApprovalPolicy`). Without it the route would only
  *   change plugin state, which is exactly the bug this fixes: a tier pick in the
  *   picker must change what the session actually does, not just what the tab shows.
+ * @param routeControl - optional. The per-session reviewer route pin: GET reads
+ *   it, POST sets it (empty body clears). Overrides the deployment's
+ *   `autoReview.provider`/`model` for ONE session. Without it the route reports
+ *   `pinned: null` and a POST is a no-op.
  */
 export function buildRoutes(
   guard: VibeGuard,
   applyTier: (sessionId: string, tier: Tier) => void = () => {},
+  routeControl?: RouteControl,
 ): Route[] {
   return [
     {
@@ -122,6 +142,36 @@ export function buildRoutes(
         const view = guard.view(session)
         guard.telemetry?.event('tier-change', session, { from, to: tier })
         return json({ ok: true, mode: view.mode, classes: view.classes })
+      },
+    },
+    {
+      // The per-session reviewer route pin: which model ONE session's reviews
+      // run on. Empty body (POST) clears the pin → that session reviews on the
+      // deployment default again. Read-only state + a user pin: no grant is
+      // involved, and the deployment default still wins for every other session.
+      path: '/api/dsh-vibe-guard/review-route',
+      methods: ['GET', 'POST'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        const url = new URL(request.url)
+        if (routeControl === undefined) return json({ pinned: null })
+        if (request.method === 'GET') {
+          const session = url.searchParams.get('session') ?? 'current'
+          if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
+          return json({ pinned: routeControl.get(session) })
+        }
+        const body = await request.json().catch(() => ({})) as { session?: unknown; provider?: unknown; model?: unknown; reasoningEffort?: unknown }
+        const session = String(body.session ?? 'current')
+        if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
+        const str = (v: unknown): string | undefined => typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
+        const pin: RoutePin = {
+          ...str(body.provider) !== undefined ? { provider: str(body.provider) } : {},
+          ...str(body.model) !== undefined ? { model: str(body.model) } : {},
+          ...str(body.reasoningEffort) !== undefined ? { reasoningEffort: str(body.reasoningEffort) } : {},
+        }
+        const empty = pin.provider === undefined && pin.model === undefined && pin.reasoningEffort === undefined
+        routeControl.set(session, empty ? null : pin)
+        return json({ ok: true, pinned: empty ? null : pin })
       },
     },
   ]

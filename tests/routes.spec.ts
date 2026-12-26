@@ -66,3 +66,29 @@ test('state and decisions are readable per session', async () => {
   const decisions = await (await r.find((x) => x.path.endsWith('decisions'))!.handle(new Request('http://x/api/dsh-vibe-guard/decisions?session=s1'))).json()
   assert.ok(Array.isArray(decisions), 'the decision log is readable per session')
 })
+
+test('the review-route route sets, reads and clears a per-session reviewer pin', async () => {
+  const g = new VibeGuard(STRICT_TABLE)
+  const pins = new Map<string, { provider?: string; model?: string; reasoningEffort?: string }>()
+  const r = buildRoutes(g, undefined, {
+    get: (s) => pins.get(s) ?? null,
+    set: (s, pin) => { if (pin === null) pins.delete(s); else pins.set(s, pin) },
+  })
+  const rr = r.find((x) => x.path.endsWith('review-route'))!
+
+  const set = await rr.handle(post('review-route', { session: 's1', provider: 'spare', model: 'small', reasoningEffort: 'low' }))
+  assert.equal((await set.json()).pinned.provider, 'spare')
+  assert.deepEqual(pins.get('s1'), { provider: 'spare', model: 'small', reasoningEffort: 'low' })
+
+  const got = await (await rr.handle(new Request('http://x/api/dsh-vibe-guard/review-route?session=s1'))).json()
+  assert.equal(got.pinned.model, 'small', 'the pin is readable per session')
+
+  const clear = await rr.handle(post('review-route', { session: 's1' }))
+  assert.equal((await clear.json()).pinned, null, 'an empty body clears the pin')
+  assert.equal(pins.has('s1'), false)
+})
+
+test('the review-route route without routeControl is a no-op, not a crash', async () => {
+  const res = await route('review-route').handle(post('review-route', { provider: 'spare', model: 'small' }))
+  assert.equal((await res.json()).pinned, null)
+})
