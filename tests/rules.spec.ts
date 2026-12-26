@@ -232,3 +232,24 @@ test('a project-scoped rule applies across the sessions of the same checkout', (
   assert.ok(g2.view('s2').rules.some((r) => r.id === rule.id), 'guard.view shows the project rule for s2')
   assert.equal(g2.view('s3').rules.some((r) => r.id === rule.id), false, 'a session with no root sees no project rules')
 })
+
+test('GROUP C: propose() caps unconfirmed rules, never drops confirmed ones', () => {
+  const store = new RuleStore()
+  const proposal = (n: number) => ({
+    action: `action-${n}`, target: null, effect: 'allow' as const, scope: 'session' as const,
+    scopeKey: 's1', expiresAt: null, text: `t${n}`, request: 'vibe_guard_rule', sessionId: 's1',
+  })
+  // Fill to the cap (CALL_MAP_CAP) with proposals, then one more: the OLDEST
+  // proposal is dropped, the list stays at the cap.
+  for (let i = 0; i < 501; i++) store.propose(proposal(i))
+  const all = store.view('s1')
+  assert.ok(all.length <= 500, `unconfirmed proposals must not exceed the cap, got ${all.length}`)
+  assert.ok(!all.some((r) => r.text === 't0'), 'the oldest proposal was dropped')
+  assert.ok(all.some((r) => r.text === 't500'), 'the newest proposal survives')
+  // Confirmed rules are authority and never evicted: confirm one, fill the cap
+  // again with proposals, and it must still be there.
+  const keep = store.propose(proposal(999))
+  assert.ok(store.confirm(keep.id, 's1', 't999') !== null)
+  for (let i = 502; i < 1100; i++) store.propose(proposal(i))
+  assert.ok(store.view('s1').some((r) => r.id === keep.id), 'a confirmed rule survives the proposal cap')
+})

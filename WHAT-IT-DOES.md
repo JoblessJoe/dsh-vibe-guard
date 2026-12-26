@@ -10,23 +10,22 @@ approval-model review (below).
    everything else. Deleting memory, network exfiltration and unseen-code (`exec`) calls keep their gating.
 1. **Classify** the full command (never a prefix match): `read-only`, `workspace-write`, `exec`,
    `outside-workspace`, `network`, `destructive`, `secrets`, `rule-write`. Compound commands take the strictest class.
-2. **Secrets deny tier first.** `~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, token/credential files → blocked outright.
-   No allow rule, grant or tier change can lift it.
-3. **User deny rules** (confirmed via `vibe_guard_rule`) → blocked, permanent until the user revokes.
+2. **User deny rules** (confirmed via `vibe_guard_rule`) → blocked, permanent until the user revokes. The only hard wall: never reviewable, never upgradable.
+3. **Secrets** (`~/.ssh`, `~/.gnupg`, browser profiles, `*.env`, token/credential files) → reviewable, not hard-blocked (BUG-54). The reviewer decides; a user deny rule can still block them outright.
 4. **Network:** default-deny. First use of a domain asks; an approved domain is allowed for the session.
 5. **Trust ledger / grants:** a grant is the exact parsed command + resolved target (not a glob), with expiry.
 6. **Class default:** auto / ask / deny from the table. A table `deny` becomes an ask (escalation), not a wall.
 7. **No answerer for an ask → fails closed (denied).** Every blocked call tells the agent "escalate to the user".
 
-## Defaults — "steer" posture (updated 2026-12-02)
+## Defaults — "steer" posture (updated 2026-12-12)
 Goal: less asking than Workspace Write, insurance against small-model blunders (not an adversary).
-- Auto: read-only, workspace writes, `exec`, `ssh`, and (after one pause) network / outside-workspace / destructive.
-- **Pause once:** the first soft-class call is denied with an agent-speak SAFETY CHECK ("automatic flag from the Vibe Guard
-  plugin, not from the user", suggests `ask_user_question`). The identical retry runs.
-- **Catastrophic** (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…)
-  never reach the auto-approval reviewer and never pass on retry: you are asked, every time.
-- **Secrets:** hard deny (`~/.ssh`, `~/.aws`, browser profiles…). `.env` may be used or piped, not displayed.
-  Lifted only by `vibe_guard_escalate` after you approve. The deny tier holds even with the guard off.
+- Auto: read-only, workspace writes, `exec`, `ssh`, and destructive inside the workspace.
+- **No bounce:** a flagged call (network, outside-workspace, destructive outside the workspace, secrets, unparseable)
+  is blocked in the guard's voice from the start — the reviewer's `allow` is what lets the exact command run
+  (verdict remembered 10 minutes, so an identical retry auto-passes within the window). No prompt ever reaches you at the `auto` tier.
+- **Catastrophic-looking** calls (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…)
+  are not a class and not a hard block (BUG-54): they are classified by their real effect and reach the reviewer like everything else.
+- **Secrets:** reviewable, not hard-blocked (BUG-54). `.env` may be used or piped, not displayed. Your deny rules still win.
 - **Sandbox escalation:** a call carrying `sandbox_permissions` is not auto-denied — it goes through the
   normal policy path (the host prompt would freeze unattended runs; Vibe Guard covers the risk itself).
 
@@ -52,32 +51,34 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   messages and the bare call — never the agent's prose or tool outputs.
 - `allow` = that one call runs (audit provenance `reviewer`, never a ledger grant). Anything else —
   error, timeout, odd output — **blocks the call outright**; there is no prompt to fall back to.
-- **Two floors the reviewer can never override:** catastrophic calls (`rm -rf /`, `dd if=`, `DROP`,
-  force-push, `shutdown`…) skip it and are blocked; secrets and your deny rules are never reviewable.
+- **One floor the reviewer can never override:** your deny rules are never reviewable. Everything else —
+  including secrets and calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…) —
+  reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54).
 - **The rulesheet (new v0.4.0):** standing `allow` / `deny` / `environment` rules. The reviewer
   checks them FIRST — an allow rule is a standing authorization (you already decided, so it allows
-  without re-litigating), a deny rule a standing refusal. **Generic defaults ship built in**
-  (philosophy: the agent follows what the user asks; the classifier only stops *unwanted +
-  dangerous* calls — "fix the live bug in prod" is authorized, not second-guessed). The built-in
-  rule **writing the agent's own memory files is always allowed** cannot be removed (BUG-35). Add
-  your own under `autoReview.rulesheet`; they merge on top of the defaults.
+  without re-litigating), a deny rule a standing refusal. **Built-in defaults ship as an opinionated
+  starting point for this deployment** (philosophy: the agent follows what the user asks; the classifier
+  only stops *unwanted + dangerous* calls — "fix the live bug in prod" is authorized, not second-guessed);
+  review and replace them under `autoReview.rulesheet`. The built-in
+  rule **writing the agent's own memory files is always allowed** cannot be removed (BUG-35). Your own
+  rules merge on top of the defaults.
 - **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing (blocks, no
   prompts). Per-session cap (default 50) is the runaway guard. Retries of the same blocked command
   reuse the stored verdict (no second model call).
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` — those are how you
   grant authority, so they stay your click.
 - Config `autoReview`: `enabled` (default true; false = every block is rejected), `provider`/`model`
-  (default = the session's own route — no second model in VRAM), `timeoutMs` (15s), `classes`,
+  (default = the session's own route — no second model in VRAM), `timeoutMs` (30s), `classes`,
   `maxPerSession`, `maxConsecutiveFailures`.
 - `vibe_guard_justify` stays as a manual "review this now" (its verdict rides the retry); with
   auto-review on it is mostly redundant.
 
 ## Reflect + escalate (legacy path, still works)
-- **Soft blocks** (network, outside-workspace, destructive-outside) bounce once: "is this needed, is there a safer way?".
-  The agent can drop it, or call `vibe_guard_justify`. A separate short model call sees ONLY your
-  typed messages, the command and the reason, and answers allow | ask. `allow` = one retry passes; otherwise you are asked.
-- **Hard blocks** (secrets) stay blocked. The agent can call `vibe_guard_escalate`: always a prompt to you; your approval
-  lets that exact command run once. A deny rule you wrote can never be escalated past.
+- **Soft blocks** (network, outside-workspace, destructive-outside) are blocked in the guard's voice; the reviewer
+  sees ONLY your typed messages, the command and the reason, and answers allow | ask. `allow` = that exact command
+  runs (verdict remembered for its TTL); otherwise the call stays blocked and the agent must rethink or ask you.
+- **Blocked secrets / deny-rule-adjacent calls** can be escalated: the agent calls `vibe_guard_escalate`: always a
+  prompt to you; your approval lets that exact command run once. A deny rule you wrote can never be escalated past.
 
 ## Plugin manager is free (2026-12-12)
 - The host's `plugin_manager` escalates to danger-full-access on EVERY action, even a read-only
@@ -97,7 +98,7 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 
 ## UI
 - Right-sidebar **Vibe Guard tab**: tier switch, ledger, grants, rules, deny-list, domain allowlist, decision log, revoke.
-- Chat-box **access dropdown** (new today): host levels + Vibe Guard `auto / ask / deny` in one menu.
+- Chat-box **access dropdown** (new today): host levels + Vibe Guard `auto / ask` in one menu (the `deny` tier is gone — the route rejects it).
 - A tier switch moves the two real knobs (`workspace-write` + approval policy). No fake preset is registered.
 
 ## Known limits

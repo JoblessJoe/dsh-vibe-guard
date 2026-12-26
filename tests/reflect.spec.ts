@@ -75,6 +75,17 @@ test('escalate: a rejected prompt records nothing; a user deny rule is never esc
   assert.equal((await run('bash', { command: cmd })).kind, 'deny')
 })
 
+test('LOW-12: escalate records the target\'s computed class, not a hardcoded destructive', async () => {
+  const { g } = setup()
+  // `cat ~/.ssh/config` classifies as secrets; the escalate bookkeeping must
+  // carry that real class into commandByCall (the audit row reads it from there).
+  const cmd = 'cat ~/.ssh/config'
+  const esc = call(ESCALATE_TOOL, { command: cmd, reason: 'user asked' })
+  assert.equal((await createGate(g)(esc as any, async () => ({ kind: 'allow' }) as any)).kind, 'ask')
+  assert.equal(g.commandByCall.get(esc.callId!)?.cls, 'secrets')
+  assert.equal(g.requestsByCall.get(esc.callId!)?.escalate, fpOf(cmd))
+})
+
 test('parseVerdict fails to ask', () => {
   assert.equal(parseVerdict('{"decision":"allow"}'), 'allow')
   assert.equal(parseVerdict('thinking... {"decision":"allow"} done'), 'allow')

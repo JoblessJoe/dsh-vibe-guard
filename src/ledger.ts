@@ -40,8 +40,13 @@ export interface Grant {
 /** Identical prior approvals needed before a class-default `ask` drops to `auto`. */
 export const PRIOR_APPROVALS_TO_AUTO = 3
 
-/** Grant lifetime for a user-confirmed "always allow". */
-export const GRANT_TTL_MS = 24 * 60 * 60 * 1000
+/**
+ * Grant lifetime for a user-confirmed "always allow". ONE definition in
+ * consts.ts (code review 2026-12-26): the capability grants share it — it was
+ * two copies of the same 24h. Re-exported here for existing importers.
+ */
+export { GRANT_TTL_MS } from './consts.ts'
+import { GRANT_TTL_MS } from './consts.ts'
 
 /** Hard cap so a long-lived `dsh web` process cannot grow without bound. */
 export const MAX_LEDGER_ENTRIES = 1000

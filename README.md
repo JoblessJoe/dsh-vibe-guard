@@ -24,8 +24,8 @@
 Your [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) agent either **asks you for everything** (`workspace-write`) or **asks you for nothing** (`danger-full-access`). Vibe Guard is the tier in between:
 
 - **Safe commands just run.** Reading files, editing your project, running tests.
-- **Risky commands get checked.** A small model call decides if it fits what you asked for. If unsure, it asks you.
-- **Secrets stay locked.** SSH keys, cloud credentials and browser profiles are never read, whatever anyone says.
+- **Risky commands get checked.** A small model call decides if it fits what you asked for. If unsure, the call is blocked in the plugin's voice and the agent must rethink or ask you.
+- **Secrets are reviewed, not silently read.** SSH keys, cloud credentials and browser profiles reach the reviewer like anything else — a hard deny was removed (BUG-54). Only your own deny rules and rule-writes stay unreviewable.
 
 ```bash
 npx @deepseek-ai/dsh plugin --profile web add dsh-vibe-guard
@@ -41,10 +41,10 @@ Two layers, each doing what it is best at.
 
 | | 1. Rules | 2. Model reviewer |
 |---|---|---|
-| **Looks at** | every command | only what the rules paused |
+| **Looks at** | every command | only what the rules flagged |
 | **Cost** | free, instant | one short model call |
 | **Good at** | clear cases, same answer every time | gray areas: "does this fit what the user asked?" |
-| **Safety floor** | holds it: secrets, catastrophic, your deny rules | can never override it |
+| **Safety floor** | holds it: your deny rules | can never override it |
 
 > Rules make it fast and safe. The model makes it smart where rules run out. Rules alone nag you; a model alone is slow, costly and can be talked into things.
 
@@ -52,8 +52,8 @@ Two layers, each doing what it is best at.
 
 - **Reads the whole command**, never just the start. `a && rm -rf x` is judged by its worst part. Anything it cannot parse is treated as unknown and never auto-passes.
 - **Lets safe work through:** reads, project edits, `npm test`.
-- **Pauses once** on network, outside-project, destructive and unparseable calls. The identical retry runs.
-- **Blocks secrets outright.** No rule, grant or setting lifts it.
+- **No bounce, no pause-and-retry.** A flagged call (network, outside-workspace, destructive outside the workspace, secrets, unparseable) goes straight to the reviewer: allow runs it, anything else is blocked in the plugin's voice — the agent is never told "the user rejected" when you never saw anything.
+- **Your deny rules are the only wall.** They block outright and are never reviewable; everything else, including secrets and calls that look catastrophic, reaches the reviewer.
 - **Never blocks the agent's memory notes**, so nothing is lost to a policy fence.
 - **Shows why.** Every decision is logged in the sidebar tab.
 
@@ -62,34 +62,36 @@ Two layers, each doing what it is best at.
 ```text
 tool call -> classify (full command, no prefix match)
    memory write? ............. pass
-   secrets / your deny rule? . DENY (nothing lifts it)
+   your deny rule? ........... DENY (never reviewable, never upgradable)
    in trust ledger? .......... pass
    class default auto? ....... pass   (unparseable commands never pass here)
-   else ...................... reviewer -> allow once | ask you
+   else ...................... blocked in the plugin's voice, reviewer decides:
+                              allow -> this exact command runs (verdict remembered 10 min)
+                              ask / failure / off -> stays blocked; agent must rethink or ask you
 ```
 
 1. **Memory** writes pass (deleting memory and exfiltration keep their gating).
-2. **Secrets** deny tier. Nothing overrides it — not a tier change, not a rule, not the reviewer.
-3. **Your deny rules.** Permanent until you revoke them.
-4. **Network:** default-deny; a domain you approve is allowed for the session. Only plain read-only `curl`/`wget` fetches ride the auto-pass — `ssh`, `scp`, `git clone`, uploads and installs all need an allowlist entry.
-5. **Trust ledger:** a grant is the exact parsed command + resolved target, never a glob. `rm -rf build/` approved does not cover `rm -rf ../data`.
-6. **Unparseable commands** (`$VAR`, `$(...)`, `-c`/`-e` payloads) never auto-pass on their class — at any tier. The reviewer decides them, or you do. Unparseable is not *dangerous*: it goes to the reviewer even when the class would otherwise be safe. The parser reads what bash really reads — quoted heredoc bodies, escaped `\$`, `$((1+2))` math and `#` comments are data, not code — so ordinary commands are not flagged for being "unreadable".
-7. **Class default** (`auto` / `ask`). The two tiers are `auto` (the table below) and `ask` (guard off — the host's rules decide; only the secrets tier and rule writes keep their guard).
-8. **Reviewer** (if enabled) on calls that would ask. Otherwise **you** are asked. No answerer means denied (fail closed).
+2. **Your deny rules** are the only hard wall: blocked outright, never reviewable, permanent until you revoke them.
+3. **Network:** default-deny; a domain you approve is allowed for the session. Only plain read-only `curl`/`wget` fetches ride the auto-pass — `ssh`, `scp`, `git clone`, uploads and installs all need an allowlist entry.
+4. **Trust ledger:** a grant is the exact parsed command + resolved target, never a glob. `rm -rf build/` approved does not cover `rm -rf ../data`.
+5. **Unparseable commands** (`$VAR`, `$(...)`, `-c`/`-e` payloads) never auto-pass on their class — at any tier. The reviewer decides them, or you do. Unparseable is not *dangerous*: it goes to the reviewer even when the class would otherwise be safe. The parser reads what bash really reads — quoted heredoc bodies, escaped `\$`, `$((1+2))` math and `#` comments are data, not code — so ordinary commands are not flagged for being "unreadable".
+6. **Class default** (`auto` / `ask`). The two tiers are `auto` (the table below) and `ask` (guard off — the host's rules decide; only your deny rules and rule writes keep their guard).
+7. **Reviewer** (if enabled) on calls that would ask. With the guard on there are no approval prompts: an `allow` verdict runs that exact command (the verdict is remembered for 10 minutes — an identical retry auto-passes within the window), anything else is blocked in the plugin's voice. No reviewer (disabled, failed, capped) means blocked — fail closed.
 
 | Class | Default | Examples |
 |---|---|---|
 | `read-only` | auto | `ls`, `cat`, `grep`, `git status/diff` |
 | `workspace-write` | auto | write/edit inside the workspace |
 | `exec` | auto | parsed commands that cross no boundary |
-| `network` | pause once | `curl`, `ssh`, `pip/npm install`, `git push` |
-| `outside-workspace` | pause once | writes, `cp`/`mv`, redirects outside |
-| `destructive` | auto inside, pause outside | `rm`, `git reset --hard`, `chmod -R` |
-| `catastrophic` | **reviewer decides** | `rm -rf /` or `~`, `dd if=`, `mkfs`, `DROP`, force-push |
-| `secrets` | **deny** | see above |
+| `network` | reviewer decides | `curl`, `ssh`, `pip/npm install`, `git push` |
+| `outside-workspace` | reviewer decides | writes, `cp`/`mv`, redirects outside |
+| `destructive` | auto inside, reviewer outside | `rm`, `git reset --hard`, `chmod -R` |
+| `secrets` | reviewer decides | `~/.ssh`, `*.env`, token/credential files (BUG-54: no hard deny) |
 | `rule-write` | ask, never auto | the `vibe_guard_rule` tool |
 
-> **Pause once.** The first soft call is stopped with a plain "this is an automatic flag from the plugin, not the user" message. The identical retry runs. This catches small-model blunders without nagging.
+There is no `catastrophic` class: `rm -rf /`, `dd if=`, `DROP`, force-push and the like are classified by their real effect and reach the reviewer like everything else.
+
+> **No bounce.** A flagged call is never passed through once on a hunch and stopped on the retry — it is blocked in the plugin's voice from the start ("Blocked by Vibe Guard … NOT by the user"), and the reviewer's `allow` is what lets the exact command run. This catches small-model blunders without ever pretending the user approved anything.
 
 ## Auto-approval reviewer (zero prompts)
 
@@ -99,8 +101,8 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **Blind to the agent:** it sees only your messages and the bare call, never the agent's prose or tool output (that invites rationalization and injection). In a subagent session — which has no user of its own — it follows the parent session and judges against **your** messages there, labeled as task context; the trust rule is unchanged, still only user-typed text.
 - **Your answers count:** replying to an `ask_user_question` is user text like any other — an approval recorded that way reaches the reviewer, and a stale refusal never survives your next message.
 - **No standing grant:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. The verdict is remembered for that command's fingerprint for 10 minutes — a retry of the *same* command auto-passes within the window — then a fresh review is paid for. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
-- **Two floors it cannot cross:** secrets and your deny rules are never reviewable — everything else, including calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks.
-- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Generic defaults ship built in (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls), and a built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
+- **One floor it cannot cross:** your deny rules are never reviewable — everything else, including secrets and calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54 removed the secrets deny tier).
+- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Built-in defaults ship as an opinionated starting point for this deployment (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls) — review and replace them; one rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
 - **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. `classes` says which effect classes consult the reviewer at all. Defaults = every flagged call in the configured classes, up to the caps.
@@ -127,7 +129,8 @@ autoReview:
   maxPerSession: 50
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging
-    # Generic defaults ship built in; add your own here (they merge on top).
+    # Built-in defaults ship as an opinionated starting point — replace them;
+    # your lines merge on top (they never remove the memory rule).
     allow:
       - "deploying with ./deploy.sh is always authorized"
     deny:
@@ -138,7 +141,7 @@ autoReview:
 
 ## Using it
 
-- **Tiers** (right-sidebar tab, or the chat-box access dropdown), **per session**: `auto` = the table above, `ask` = guard off (the host's rules decide; only the secrets tier and rule writes keep their guard). They move the real knobs (`workspace-write` + approval policy). No fake preset is registered. Switching the tier in one session never changes another.
+- **Tiers** (right-sidebar tab, or the chat-box access dropdown), **per session**: `auto` = the table above, `ask` = guard off (the host's rules decide; only rule writes and the unparseable-command floor keep their guard — secrets are reviewable, not hard-blocked). They move the real knobs (`workspace-write` + approval policy). No fake preset is registered. Switching the tier in one session never changes another.
 - **Web research phrase:** if your latest message says e.g. "pls research in the web for X", plain `curl`/`wget` fetches run unprompted **for that turn only**. Uploads, `curl -o file`, `curl | sh`, `ssh`, `git push` and installs are not covered. Only your typed words count.
 - **Rules:** the agent may *propose* a rule; only a confirmed call writes one, using your own wording. `allow` is exact, never a glob; `deny` / `never-read` are permanent until you revoke. Scope is `session` or `project` (a project rule covers every session opened in that checkout). Stored in `~/.dsh/vibe-guard-rules.jsonl`.
 
@@ -150,7 +153,7 @@ autoReview:
 | `vibe_guard_rule` | Propose a rule (always asks you, never auto) |
 | `vibe_guard_revoke` | Revoke a grant (user action) |
 | `vibe_guard_justify` | Manual "review this now" after a soft block; mostly redundant with auto-review |
-| `vibe_guard_escalate` | Ask you to lift a hard block for one exact command, once. Your own deny rules cannot be escalated past |
+| `vibe_guard_escalate` | Ask you to allow a blocked call once, for that exact command. Your own deny rules cannot be escalated past |
 
 ## Install
 
@@ -184,7 +187,7 @@ Restart dsh. `vibe_guard_status` shows `memoryRoots` and `sandboxCoversMemory` t
 
 ## Threat model
 
-**Protects:** secrets (read then exfiltrate), user data outside the workspace, your approval clicks (approval fatigue: people accept ~93% of prompts), and the trust ledger.
+**Protects:** secrets (reviewed before they are read, not silently passed), user data outside the workspace, your approval clicks (approval fatigue: people accept ~93% of prompts), and the trust ledger.
 
 | Attack | Control |
 |---|---|
@@ -208,9 +211,9 @@ Restart dsh. `vibe_guard_status` shows `memoryRoots` and `sandboxCoversMemory` t
 | | dsh-perm-guard | dsh Auto review | **Vibe Guard** |
 |---|---|---|---|
 | Deterministic rules | ✅ | ❌ (LLM on every call) | ✅ |
-| Model review | ❌ | every call | only calls the rules paused |
+| Model review | ❌ | every call | only flagged calls |
 | Network fence | ❌ | ❌ | ✅ default-deny allowlist |
-| Secrets tier | ask | LLM-judged | ✅ hard deny |
+| Secrets tier | ask | LLM-judged | reviewer-decided, no hard deny |
 | Agent-writable trust | n/a | n/a | ✅ impossible |
 | Works headless | ✅ | ❌ | ✅ |
 

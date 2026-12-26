@@ -10,6 +10,7 @@
  */
 
 import { normalizeHost } from './classifier.ts'
+import { NETWORK_ALTERNATIVES } from './strings.ts'
 
 export interface DomainGrant {
   domain: string
@@ -59,7 +60,7 @@ export function networkDenial(domain: string, alternative: string): string {
 
 /** Alternatives worth offering, keyed by what the call was trying to do. */
 export function suggestedAlternative(command: string): string {
-  if (/search|google|duckduckgo/i.test(command)) return 'use the dsh web_search tool, then web_fetch a specific result'
-  if (/github|raw\.githubusercontent/i.test(command)) return 'use the project-context code search, or ask the user to add github.com to the allowlist'
-  return 'ask the user to add this domain to the per-session allowlist, or work from a local copy'
+  if (/search|google|duckduckgo/i.test(command)) return NETWORK_ALTERNATIVES.search
+  if (/github|raw\.githubusercontent/i.test(command)) return NETWORK_ALTERNATIVES.github
+  return NETWORK_ALTERNATIVES.generic
 }

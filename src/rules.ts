@@ -22,6 +22,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { CALL_MAP_CAP } from './consts.ts'
 
 export type RuleEffect = 'allow' | 'deny' | 'never-read'
 export type RuleScope = 'session' | 'project'
@@ -93,7 +94,11 @@ export class RuleStore {
     } catch { /* not created yet */ }
   }
 
-  /** Record a proposal. This is presentation state, not authority. */
+  /** Record a proposal. This is presentation state, not authority.
+   *  UNCONFIRMED proposals are capped (code review 2026-12-26, GROUP C): a flood
+   *  of proposals must not grow the in-memory list without bound, so the oldest
+   *  unconfirmed proposal is dropped first. Confirmed rules are never dropped —
+   *  they are authority, and this cap is presentation hygiene only. */
   propose(input: Omit<Rule, 'id' | 'at' | 'confirmed' | 'provenance'>): Rule {
     const rule: Rule = {
       ...input,
@@ -101,6 +106,11 @@ export class RuleStore {
       at: Date.now(),
       confirmed: false,
       provenance: 'agent-proposed',
+    }
+    const pending = this.rules.filter((r) => !r.confirmed)
+    if (pending.length >= CALL_MAP_CAP) {
+      const oldest = pending[0]
+      this.rules.splice(this.rules.indexOf(oldest), 1)
     }
     this.rules.push(rule)
     return rule

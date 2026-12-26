@@ -8,8 +8,11 @@
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 
-/** One outcome tier of the class table. */
-export type Tier = 'auto' | 'ask' | 'deny'
+/** One outcome tier. Aligned with the host (src/tier.ts): the `deny` tier is
+ *  gone — the route rejects it, so the client never offers it. A ledger entry
+ *  may still CARRY `outcome: 'deny'` from before the tier was removed (the
+ *  type below keeps it for the historical rows). */
+export type Tier = 'auto' | 'ask'
 
 /** One recorded decision (append-only, agent-unwritable on the host). */
 export interface LedgerEntry {
@@ -19,9 +22,9 @@ export interface LedgerEntry {
   command: string
   /** Normalized command AST + resolved target — what a grant is keyed on. */
   fingerprint: string
-  outcome: Tier | 'approved' | 'rejected'
   /** Why this decision was made. */
   reason: string
+  outcome: Tier | 'deny' | 'approved' | 'rejected'
   /** Where the rule came from: settings, user grant, deny-list, approval. */
   provenance: string
 }
@@ -86,7 +89,7 @@ export interface VibeGuardView {
   mode: Tier
   /** Class table: class name -> outcome. */
   classes: Record<string, Tier>
-  /** Secrets deny tier as paths. */
+  /** Secrets prefixes plus confirmed deny-rule targets (guard.ts view()). */
   denyList: string[]
   networkAllowlist: NetworkAllow[]
   grants: Grant[]
@@ -96,7 +99,6 @@ export interface VibeGuardView {
   rules: RuleEntry[]
   ledger: LedgerEntry[]
   decisions: DecisionEntry[]
-  revoke(fingerprint: string): boolean
 }
 
 /**

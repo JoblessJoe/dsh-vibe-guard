@@ -43,7 +43,14 @@ export interface PendingRequest {
   at: number
 }
 
-export const CAPABILITY_TTL_MS: number | null = 24 * 60 * 60 * 1000
+import { GRANT_TTL_MS } from './consts.ts'
+
+/**
+ * Capability grants and pending asks share the ONE grant TTL (consts.ts):
+ * it was a second copy of ledger.ts's 24h (code review 2026-12-26). Kept as
+ * an alias so existing importers keep working.
+ */
+export const CAPABILITY_TTL_MS: number | null = GRANT_TTL_MS
 
 export class CapabilityRegistry {
   private declared = new Map<string, DeclaredTool>()
