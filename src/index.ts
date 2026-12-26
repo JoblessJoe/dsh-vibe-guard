@@ -152,7 +152,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * was caused by a rule the user no longer wants — or when the user wants a new rule.
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
-/** The shared body: how the reviewer judges, the rulesheet, and what blocks mean. */
+/** The shared body: how the reviewer judges, and the rulesheet. Tier-neutral. */
 const GUIDE_REST = `How the reviewer works: for any call it flags, a second model call decides whether that call is needed to finish the user's task and whether it is destructive in an unknown way. Needed and not newly-destructive → it runs. Otherwise → it is blocked in the guard's voice. The user is never asked; they only see what you tell them.
 
 The reviewer first checks a standing RULESHEET of allow / deny / environment rules, then judges the call against what the user asked.
@@ -163,17 +163,21 @@ The rulesheet is editable by the user at any time, in their profile config (auto
 - Keep proposed rules short, one line, imperative, and generic — the classifier sees only the bare command and the user's messages, not this guide.
 - Never edit the rulesheet from agent prose alone; a rule is written only through a confirmed call.
 
-The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.
+The built-in rule that the agent's own memory-directory writes are always allowed cannot be removed.`
 
-Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.
+/** The ask-tier opening: the guard is installed but NOT auto-reviewing. */
+const GUIDE_ASK_HEAD = `Your permission setting is VIBE GUARD, ask tier — the guard is installed but NOT auto-reviewing: calls it flags are asked of the user through the real approval prompts, so the "Approval prompts are enabled" line in your runtime context is literal here. You CAN tell the user a prompt is coming, and a user decision is the only thing that clears a flagged call.
 
-At the auto tier NOTHING you trigger ever reaches the user as an approval prompt: calls the guard would otherwise ask about — including sandbox escalations (sandbox_permissions + justification) — are resolved here by the classifier and either run or are blocked without the user seeing anything. Your runtime context's "Approval prompts are enabled in this session" line describes this pipeline, not a prompt reaching the user. So never tell the user "you'll get an approval prompt" — just run the command, or report the block in your own words.`
-
-/** The ask-tier opening: the guard is off, prompts really do reach the user. */
-const GUIDE_ASK_HEAD = `Your permission setting is VIBE GUARD, ask tier — the guard is installed but NOT auto-reviewing: calls it flags are asked of the user through the real approval prompts (the "Approval prompts are enabled" line in your runtime context is literal here). So you CAN tell the user a prompt is coming, and a user decision is the only thing that clears a flagged call. The rulesheet and ledger below still apply.`
+Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the guard stopped the call — the user never saw it and will not be asked about it. Read such blocks as a guard verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.
+` + GUIDE_REST
 
 /** The auto-tier opening: name the setting, say what it buys, describe the reviewer. */
 const GUIDE_AUTO_HEAD = `Your permission setting is VIBE GUARD, auto tier. It is an automatic approval layer that sits between the file sandbox (workspace-write) and full access: you work fully autonomously, without approval prompts to the user and without getting stuck waiting on them, while the guard catches the calls that could break things. Dangerous calls do not stop the user — a separate reviewer LLM judges each one.
+
+Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.
+
+At the auto tier NOTHING you trigger ever reaches the user as an approval prompt: calls the guard would otherwise ask about — including sandbox escalations (sandbox_permissions + justification) — are resolved here by the classifier and either run or are blocked without the user seeing anything. Your runtime context's "Approval prompts are enabled in this session" line describes this pipeline, not a prompt reaching the user. So never tell the user "you'll get an approval prompt" — just run the command, or report the block in your own words.
+` + GUIDE_REST
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
@@ -327,16 +331,26 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   //     classifier's own refusal, once.
   ctx.on('tools/post-execute', createDenialRewriter(core))
 
-  // 1b. Tell the agent the rulesheet exists and how to change it. Without this the
-  //     agent never learns that standing rules exist, that the user can edit them at
-  //     any time, or that it should PROPOSE an edit when a call was blocked for a
-  //     rule the user no longer wants (or wants added). The section is inert text —
-  //     it changes no decision, it only makes the mechanism discoverable.
+  // 1b. Tell the agent WHAT its permission setting is and how the guard behaves.
+  //     Without this the agent never learns the setting exists, that standing rules
+  //     exist and the user can edit them, or that at the auto tier nothing ever
+  //     reaches the user as an approval prompt. The head is chosen from the tier
+  //     FILE at assembly time, so a restart-persisted tier is reflected; the body
+  //     is shared. The section is inert text — it changes no decision.
   try {
     (ctx as any).systemPrompt.section({
       name: 'vibe-guard:rulesheet',
       order: 118,
-      text: RULESHEET_AGENT_GUIDE,
+      // The provider runs at every assembly, so the tier file (kept current by
+      // service.applyTier's persist step) is re-read each time: a tier switch
+      // shows up in the next prompt without re-registering the section. A live
+      // per-session override is out of reach here (plugin scope, not per
+      // session); the file is the deployment's standing tier.
+      text: () => {
+        let tier: 'auto' | 'ask' = 'auto'
+        try { tier = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier === 'ask' ? 'ask' : 'auto' } catch { /* no file: default */ }
+        return tier === 'ask' ? GUIDE_ASK_HEAD : GUIDE_AUTO_HEAD
+      },
     })
   } catch { /* no systemPrompt service (older host / headless): the guide is optional */ }
 
