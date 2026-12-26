@@ -103,6 +103,17 @@ export class Telemetry {
         CREATE INDEX IF NOT EXISTS idx_events_at ON events (at);
         CREATE INDEX IF NOT EXISTS idx_events_kind ON events (kind);
       `)
+      // Issue 2 (telemetry analysis 2026-12-26): one call, one row. decisions.id
+      // IS the harness callId, but a call could be recorded twice — the gate's
+      // `ask` row plus the auto-tier decision row for the same callId when the
+      // tier flipped mid-call (ask at gate time, auto at answer time). CREATE
+      // TABLE IF NOT EXISTS cannot add a PK to a live DB, so the dedupe is a
+      // migration step: drop all but the LAST row per id (the final outcome),
+      // then a unique index makes it self-enforcing from here on.
+      try {
+        this.db.exec('DELETE FROM decisions WHERE rowid NOT IN (SELECT MAX(rowid) FROM decisions GROUP BY id)')
+        this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_id ON decisions (id)')
+      } catch { /* best effort — the INSERT upsert below still dedupes this process */ }
       try { chmodSync(this.dbPath, 0o600) } catch { /* best effort */ }
       // B9: the WAL and SHM sidecars carry the same command history and are
       // created on first write — lock them down too, best effort.
@@ -128,9 +139,19 @@ export class Telemetry {
   decision(d: TelemetryDecision): void {
     if (this.db === null || this.dead) return
     try {
+      // One row per call (id IS the callId): a second record for the same call
+      // REPLACES the first — the later row is the FINAL outcome (the gate's
+      // provisional `ask`/`auto` row is superseded by the reviewer / auto-tier
+      // decision that re-decided the call). INSERT OR IGNORE would keep the
+      // provisional first row and lose the final one, so this is an upsert.
       this.db
         .prepare(`INSERT INTO decisions (id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET
+                    at = excluded.at, session = excluded.session, tool = excluded.tool,
+                    command = excluded.command, fingerprint = excluded.fingerprint,
+                    cls = excluded.cls, outcome = excluded.outcome, reason = excluded.reason,
+                    provenance = excluded.provenance, latency_ms = excluded.latency_ms`)
         .run(d.id, d.at, d.session ?? null, d.tool ?? null, d.command ?? null, d.fingerprint ?? null,
           d.cls ?? null, d.outcome, d.reason ?? null, d.provenance ?? null,
           typeof d.latencyMs === 'number' ? Math.round(d.latencyMs) : null)

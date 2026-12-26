@@ -38,7 +38,15 @@ export class Audit {
   sink: ((decision: Decision & { latencyMs?: number }) => void) | null = null
 
   record(decision: Decision & { latencyMs?: number }): Decision {
-    this.decisions.push(decision)
+    // Issue 2 (telemetry analysis 2026-12-26): ONE row per call. A call can be
+    // recorded twice — the gate's provisional `ask`/`auto` row plus the
+    // re-decision row when a later stage (reviewer / auto-tier waterfall) flips
+    // the tier mid-call. The id IS the harness callId, so a re-record REPLACES
+    // the earlier row: the later decision is the final outcome, and the log
+    // must never show both (they contradict each other).
+    const at = this.decisions.findIndex((d) => d.id === decision.id)
+    if (at >= 0) this.decisions[at] = decision
+    else this.decisions.push(decision)
     // BUG-16 regressed here once: the ledger got a cap, the audit did not. A
     // long-lived `dsh web` process records a decision for EVERY gated call, so
     // the in-process log must trim like the ledger does. Oldest entries drop.
