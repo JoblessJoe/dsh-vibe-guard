@@ -422,20 +422,38 @@ export function createGate(guard: VibeGuard) {
     // opaque command reaches the reviewer at ANY class — the model can read the
     // command text even when the parser cannot.
     const commandText = isCommand ? String(args.command ?? '') : call.summary
-    // peekVerdict/shouldReview run BEFORE the reservation: a deduped retry or a
-    // sampled-out call must never spend a slot (issue 4).
+    // MED-5: the frequency knob is rolled ONCE per call, here (after the dedupe
+    // peek — a deduped retry must not roll), and the same roll shapes the story
+    // the auto-tier deny block below tells.
+    let sampledOut = false
+    // peekVerdict runs BEFORE the reservation: a deduped retry must never spend
+    // a slot (issue 4).
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
       && (guard.autoReview.classes.has(call.cls) || call.opaque === true)
-      && guard.reflect.shouldReview()
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
-      // Reserve the slot HERE, synchronously, before the await (issue 4): the old
-      // autoReviewAllowed gate moved the cap counter only when a review COMPLETED,
-      // so N calls passing the check before the first finished all ran (telemetry:
-      // 64/52/50 reviews against a cap of 50). A tripped cap falls through to the
-      // auto-tier deny block below, which names the reason in the agent's text.
-      if (!guard.reflect.reserve(scope)) {
-        guard.telemetry?.event('review-cap', scope, { reason: guard.reflect.unavailableReason(scope) })
+      if (!guard.reflect.shouldReview()) {
+        // MED-5: a session backstop (cap / failure streak) wins the story; a
+        // plain sample-out gets its own reason and a telemetry row instead of
+        // falling through to the generic "deterministic policy refused it".
+        const backstop = guard.reflect.unavailableReason(scope)
+        if (backstop !== null) {
+          guard.telemetry?.event('review-cap', scope, { reason: backstop })
+        } else {
+          guard.telemetry?.event('review-sampled-out', scope, {
+            reason: guard.reflect.unavailableReason(scope, true),
+            cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+          })
+          sampledOut = true
+        }
       } else {
+        // Reserve the slot HERE, synchronously, before the await (issue 4): the old
+        // autoReviewAllowed gate moved the cap counter only when a review COMPLETED,
+        // so N calls passing the check before the first finished all ran (telemetry:
+        // 64/52/50 reviews against a cap of 50). A tripped cap falls through to the
+        // auto-tier deny block below, which names the reason in the agent's text.
+        if (!guard.reflect.reserve(scope)) {
+          guard.telemetry?.event('review-cap', scope, { reason: guard.reflect.unavailableReason(scope) })
+        } else {
         // Ownership-based: a parallel call in the same session must not have the
         // in-flight exec replaced under this review (and the delete must not drop
         // the other call's entry).
@@ -475,6 +493,7 @@ export function createGate(guard: VibeGuard) {
         } finally {
           if (ownsExec) guard.execByScope.delete(scope)
         }
+        }
       }
     }
 
@@ -489,17 +508,21 @@ export function createGate(guard: VibeGuard) {
     if (guard.currentTier(scope) === 'auto' && !isRule) {
       const reviewed = guard.reflect !== null && (guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
         || guard.reflect.peekFailure(scope, call.fingerprint) !== null)
-      const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
+      const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope, sampledOut) ?? null : null
       const head = reviewed
         ? classifierHead(guard, scope, call.fingerprint)
         : off !== null
-          ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${agentFacing(reason)})`
+          ? sampledOut
+            ? `the auto-approval classifier skipped this call (${off}), so this flagged call was not reviewed (${agentFacing(reason)})`
+            : `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${agentFacing(reason)})`
           : `the deterministic policy refused it (${agentFacing(reason)})`
       guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
         reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
       chatNote(guard, exec.callId, `${CHAT_TAG} blocked`, true)
-      return { kind: 'deny', reason: classifierDenyReason(
-        reviewed ? 'auto-approval classifier' : 'deterministic policy', head) }
+      // MED-5: a sampled-out skip is the classifier's own frequency decision,
+      // not a deterministic refusal — name the decider accordingly.
+      const decider = reviewed || sampledOut ? 'auto-approval classifier' : 'deterministic policy'
+      return { kind: 'deny', reason: classifierDenyReason(decider, head) }
     }
 
     // ask. Record the capability the call NEEDS as a pending request — not a
@@ -814,10 +837,21 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   if (guard.autoReview === null || guard.autoReview.enabled !== true
     || guard.reflect === null
     || !guard.reflect.shouldReview()) {
-    const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
-    return reject('deterministic policy', off !== null
-      ? `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed`
-      : 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
+    // MED-5: a plain sample-out is NOT "no reviewer available" — it is a
+    // frequency decision. Name it, and log it like the main gate does.
+    const backstop = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
+    if (backstop !== null) {
+      guard.telemetry?.event('review-cap', scope, { reason: backstop })
+      return reject('deterministic policy', `the auto-approval classifier is off for this session (${backstop}), so this flagged call could not be reviewed`)
+    }
+    if (guard.autoReview?.enabled === true && guard.reflect !== null) {
+      guard.telemetry?.event('review-sampled-out', scope, {
+        reason: guard.reflect.unavailableReason(scope, true),
+        cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: String(command ?? '').slice(0, 2000),
+      })
+      return reject('auto-approval classifier', `the auto-approval classifier skipped this call (${guard.reflect.unavailableReason(scope, true)}), so this flagged call was not reviewed`)
+    }
+    return reject('deterministic policy', 'the deterministic policy refused it (no reviewer is available, so the auto tier cannot clear this call)')
   }
 
   // Reserve the slot HERE, synchronously, before the await (issue 4) — the cap

@@ -378,11 +378,20 @@ export class Reflector {
       && (this.reviews.get(scope) ?? 0) < this.maxPerSession
   }
 
-  /** Why auto-review is off for this session (backstop tripped), or null while it is available. */
-  unavailableReason(scope: string): string | null {
+  /**
+   * Why auto-review will not see this call, or null while it is available.
+   * `sampledOut`: the caller already rolled the frequency knob for THIS call
+   * (MED-5) — a sampled-out call now gets its own reason instead of falling
+   * through to the generic "deterministic policy refused it" story, and the
+   * gate records a telemetry event for the skip. Session backstops are checked
+   * first: a session that tripped the cap or the failure streak is off for
+   * every call, sampled or not.
+   */
+  unavailableReason(scope: string, sampledOut = false): string | null {
     const f = this.failures.get(scope) ?? 0
     if (f >= this.maxConsecutiveFailures) return `${f} reviewer failures in a row`
     if ((this.reviews.get(scope) ?? 0) >= this.maxPerSession) return `the ${this.maxPerSession}-review limit for this session was reached`
+    if (sampledOut) return `this call was sampled out (review sampling is at ${Math.round(this.sampleRate * 100)}%)`
     return null
   }
 

@@ -270,6 +270,51 @@ test('issue 4: a tripped cap is recorded as a review-cap telemetry event', async
 })
 
 // ---------------------------------------------------------------------------
+// MED-5: a sampled-out call used to get the WRONG story — the agent text said
+// "the deterministic policy refused it" while the chat note said the reviewer
+// skipped it, and no telemetry row named the skip. Now: a distinct agent-facing
+// reason + a review-sampled-out event. A tripped cap/failure streak still wins
+// the story (a session that is off is off for every call).
+// ---------------------------------------------------------------------------
+test('MED-5: a sampled-out call names the skip in its deny text and logs review-sampled-out', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vg-telfix-sample-'))
+  try {
+    const dbPath = join(dir, 'telemetry.sqlite')
+    const g = plainGuard()
+    // sampleRate 0: the frequency knob never reviews. The reviewer itself must
+    // never run — that is what "sampled out" means.
+    let reviewerCalls = 0
+    g.reflect = new Reflector(async () => { reviewerCalls++; return 'ask' }, 3, 50, undefined, 0)
+    g.autoReview = { enabled: true, classes: new Set(['destructive']) }
+    g.applyTier('auto')
+    g.telemetry = new Telemetry(dbPath)
+    const gate = createGate(g)
+    const out = await gate(bash('rm -rf ../data', 'c1'), async () => ({ kind: 'deny', reason: 'terminal' }))
+    assert.equal(out.kind, 'deny', 'a sampled-out flagged call still blocks at the auto tier')
+    assert.equal(reviewerCalls, 0, 'no reviewer call was made')
+    assert.match(out.reason ?? '', /sampled out/, 'the deny text names the frequency decision, not a refusal')
+    assert.match(out.reason ?? '', /0%/, 'the deny text quotes the configured rate')
+    assert.doesNotMatch(out.reason ?? '', /deterministic policy refused/, 'the wrong story is gone')
+    g.telemetry.close()
+    const db = new DatabaseSync(dbPath)
+    const rows = db.prepare("SELECT detail FROM events WHERE kind = 'review-sampled-out'").all() as any[]
+    const caps = db.prepare("SELECT detail FROM events WHERE kind = 'review-cap'").all() as any[]
+    db.close()
+    assert.equal(rows.length, 1, 'the skip is recorded')
+    assert.match(String(rows[0].detail), /sampled out/)
+    assert.equal(caps.length, 0, 'a plain skip is NOT a cap trip')
+    // unavailableReason reports the backstops first: a session at the cap is
+    // "off" even for a call the knob would have reviewed.
+    const r2 = new Reflector(async () => 'ask', 3, 1, undefined, 0)
+    r2.reserve('s') // spends the single slot
+    assert.match(r2.unavailableReason('s') ?? '', /review limit/, 'the cap wins the story')
+    assert.match(r2.unavailableReason('s', true) ?? '', /review limit/, 'sampledOut cannot mask a tripped cap')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
 // Issue 3: the rulesheet's "never delete data" line read as covering the
 // agent's OWN store, so a telemetry/audit prune looked like user-data purge.
 // Fix: name the own store once (OWN_STORE) and narrow the deny to USER data.
