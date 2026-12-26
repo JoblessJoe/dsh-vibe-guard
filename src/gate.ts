@@ -850,6 +850,15 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     if (parsed !== null) {
       action = String(parsed.action ?? '')
       target = String(parsed.target ?? '')
+    } else {
+      // R3: the action/target ride in a `plugin_manager {json}` payload embedded
+      // in the host's reason STRING. When that payload cannot be parsed the
+      // userNamed fast-path below dies silently — action/target stay '' and
+      // the call falls through to the reviewer. That is a host-contract break
+      // worth seeing, so log it (raw reason, truncated) instead of failing quiet.
+      guard.telemetry?.event('plugin-manager-parse-fail', scope, {
+        reason: reason.slice(0, 500), tool: req.toolName,
+      })
     }
     if (PM_READONLY.has(action)) return allow('auto: read-only plugin-manager action — free with the guard on.')
     const asked = guard.userText?.recent(scope, 5) ?? []
