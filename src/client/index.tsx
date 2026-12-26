@@ -37,6 +37,29 @@ const TAB_ID = 'dsh-vibe-guard'
 /** One store per Session/Project; the tab and the picker read the same store. */
 const stores = new Map<SessionId, SnapshotStore<VibeGuardState>>()
 
+/**
+ * R4: the focus refresh is BOUNDED to sessions the view has touched recently.
+ * The stores Map remembers every session the tab or picker ever rendered for,
+ * so refreshing all of them on every tab focus was one GET per KNOWN session —
+ * with 20 sessions in a week that is 20 fetches per focus, most for tabs nobody
+ * has open. A store touched within this window counts as visible/mounted in the
+ * current view and is refreshed exactly as before; an untouched store stays
+ * stale until the view renders it again (storeFor → refresh), which is the
+ * moment its data becomes visible anyway.
+ */
+const TOUCH_WINDOW_MS = 10 * 60 * 1000
+const lastTouched = new Map<SessionId, number>()
+
+function touch(sessionId: SessionId): void {
+  lastTouched.set(sessionId, Date.now())
+}
+
+/** True when the session's store was rendered within the touch window. */
+function recentlyTouched(sessionId: SessionId): boolean {
+  const at = lastTouched.get(sessionId)
+  return at !== undefined && Date.now() - at <= TOUCH_WINDOW_MS
+}
+
 
 
 /**
@@ -93,6 +116,7 @@ async function refresh(sessionId: SessionId, t: TranslateNS<typeof NS>): Promise
 }
 
 function storeFor(sessionId: SessionId, t: TranslateNS<typeof NS>): SnapshotStore<VibeGuardState> {
+  touch(sessionId)
   let store = stores.get(sessionId)
   if (store === undefined) {
     store = createSnapshotStore<VibeGuardState>({ view: null, error: null })
@@ -120,18 +144,22 @@ export function apply(ctx: ClientContext): void {
 
   // C2: host-side changes (agent approvals, a tier moved elsewhere, another
   // client) never reach the store on their own. Refresh whenever the window
-  // regains focus — cheap (one GET per visible session) and kills the stale-tab
-  // class of bugs.
+  // regains focus — cheap (one GET per VISIBLE session, R4) and kills the
+  // stale-tab class of bugs. Sessions whose store the view has not touched
+  // recently are skipped: nothing renders them, and rendering refreshes them.
   ctx.effect(() => {
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
-      for (const sessionId of stores.keys()) void refresh(sessionId, t)
+      for (const sessionId of stores.keys()) {
+        if (!recentlyTouched(sessionId)) continue
+        void refresh(sessionId, t)
+      }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => { document.removeEventListener('visibilitychange', onVisible) }
   }, 'vibe-guard: refresh on focus')
 
-  ctx.effect(() => () => { stores.clear() }, 'vibe-guard: store cache')
+  ctx.effect(() => () => { stores.clear(); lastTouched.clear() }, 'vibe-guard: store cache')
 
   // ponytail: /permission decoration removed — dsh 0.2.2 decorates it itself (duplicate throws,
   // which broke ui-permission-presets). Tier switching lives in the sidebar tab.
