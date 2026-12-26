@@ -123,6 +123,34 @@ export function classifierDenyReason(decider: string, head: string): string {
     : `${lead}${tail}`
 }
 
+/**
+ * The chat feedback marker (Jo, 2026-12-26): a small deterministic line the
+ * post-execute rewriter appends to the tool result of every call the guard
+ * decided, so the agent AND the user see what happened — an allowed flagged
+ * call runs with a visible `[vibe-guard] reviewer allowed ...` line, and a
+ * block carries the `[vibe-guard] blocked` marker next to the classifier's
+ * reason. Only calls the gate flagged/reviewed or blocked get a note; plain
+ * unflagged calls pass through with nothing appended. The line lives in the
+ * tool result (per-call chatNotes, consumed once), never in the system prompt.
+ */
+export const CHAT_TAG = '[vibe-guard]'
+const CHAT_NOTE_CAP = 500
+
+/** Record one chat feedback line for a callId (capped, oldest drops first). */
+export function chatNote(guard: VibeGuard, callId: string | undefined, text: string, blocked: boolean): void {
+  if (callId === undefined) return
+  if (guard.chatNotes.size > CHAT_NOTE_CAP) {
+    const oldest = guard.chatNotes.keys().next()
+    if (!oldest.done) guard.chatNotes.delete(oldest.value)
+  }
+  guard.chatNotes.set(callId, { text, blocked })
+}
+
+/** Seconds with one decimal, for the reviewer timing in the feedback line. */
+function secs(ms: number): string {
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
 /** Resolve a rule target to an absolute path for the deny match. */
 function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {
   const raw = typeof args.target === 'string' ? args.target.trim() : ''
@@ -238,6 +266,7 @@ export function createGate(guard: VibeGuard) {
       // cache so the post-execute rewriter does not restate it.
       const cached = callId !== undefined ? guard.autoDecisions.get(callId) : undefined
       if (callId !== undefined) guard.autoDecisions.delete(callId)
+      chatNote(guard, exec.callId, `${CHAT_TAG} blocked`, true)
       return { kind: 'deny', reason: cached?.reason ?? classifierDenyReason('auto-approval classifier', 'the auto-approval classifier refused it') }
     }
 
@@ -336,6 +365,7 @@ export function createGate(guard: VibeGuard) {
         guard.rulesByCall.delete(exec.callId)
       }
       // The hint is what the agent sees: escalate to the user, do not work around it.
+      chatNote(guard, exec.callId, `${CHAT_TAG} blocked`, true)
       return { kind: 'deny', reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim() }
     }
     if (mode === 'auto') {
@@ -354,6 +384,7 @@ export function createGate(guard: VibeGuard) {
         guard.reflect.takeVerdict(scope, call.fingerprint)
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
+        chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — your typed messages authorize it`, false)
         return allowOrBlockEscalation(true)
       }
       // A stored `ask` verdict falls through to the single auto-tier conversion
@@ -407,6 +438,7 @@ export function createGate(guard: VibeGuard) {
         if (v === 'allow') {
           guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
             reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
+          chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}`, false)
           return allowOrBlockEscalation(true)
         }
         // An `ask` verdict is stored by justify() with a TTL: a retry of the same
@@ -435,6 +467,7 @@ export function createGate(guard: VibeGuard) {
           : `the deterministic policy refused it (${agentFacing(reason)})`
       guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
         reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
+      chatNote(guard, exec.callId, `${CHAT_TAG} blocked`, true)
       return { kind: 'deny', reason: classifierDenyReason(
         reviewed ? 'auto-approval classifier' : 'deterministic policy', head) }
     }
@@ -790,6 +823,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
     // rule or escalation. The ledger stays user-sourced. allow() records the
     // single audit row with the reviewer provenance.
+    chatNote(guard, callId, `${CHAT_TAG} reviewer allowed this flagged call (${cmdInfo?.cls ?? 'exec'}) in ${secs(performance.now() - rvT0)}`, false)
     return allow('auto: the approval reviewer allowed it — the auto tier never prompts.', 'reviewer')
   }
   // `ask` or any failure: refused in the classifier's voice — the agent hears
@@ -808,12 +842,39 @@ export function createDenialRewriter(guard: VibeGuard) {
   return async function rewriter(exec: any, result: any, next: () => Promise<any>): Promise<any> {
     const callId = exec?.callId
     if (callId === undefined) return next()
+    const note = guard.chatNotes.get(callId)
     const entry = guard.autoDecisions.get(callId)
-    if (entry === undefined || entry.outcome !== 'rejected' || result?.isError !== true) {
-      return fixSandboxHint(guard, exec, result, next)
+    const text = (t: string) => ({ type: 'text', text: t })
+    // A blocked call the guard flagged: the block carries the `[vibe-guard]
+    // blocked` marker next to the classifier-voice reason — never a duplicate
+    // of the reason, never a second voice. Two shapes reach here:
+    //   - the gate's own deny (pre-execute `{kind:'deny'}`): the result content
+    //     is the harness's `Error: <reason>`; the marker is prepended to it;
+    //   - the escalation path (decideAutoTier refusal): the harness synthesized
+    //     "the user rejected ..." — replace it wholesale with marker + reason.
+    if (note !== undefined && note.blocked) {
+      guard.chatNotes.delete(callId)
+      if (entry !== undefined && entry.outcome === 'rejected' && result?.isError === true) {
+        guard.autoDecisions.delete(callId)
+        return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(entry.reason)] }
+      }
+      const parts = Array.isArray(result?.content) ? result.content : []
+      return { kind: 'accept', content: [text(`${CHAT_TAG} blocked`), ...parts] }
     }
-    guard.autoDecisions.delete(callId)
-    return { kind: 'block', feedback: [{ type: 'text', text: entry.reason }] }
+    // The old leg, kept for refusals that reach post-execute WITHOUT a gate
+    // note (self-approving tools like plugin_manager): classifier voice, once.
+    if (entry !== undefined && entry.outcome === 'rejected' && result?.isError === true) {
+      guard.autoDecisions.delete(callId)
+      return { kind: 'block', feedback: [text(`${CHAT_TAG} blocked`), text(entry.reason)] }
+    }
+    // A flagged call the reviewer (or the user's own typed messages) allowed:
+    // it ran — append the one-line feedback, marker last, content untouched.
+    if (note !== undefined) {
+      guard.chatNotes.delete(callId)
+      const parts = Array.isArray(result?.content) ? result.content : []
+      return { kind: 'accept', content: [...parts, text(note.text)] }
+    }
+    return fixSandboxHint(guard, exec, result, next)
   }
 }
 

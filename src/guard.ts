@@ -121,6 +121,14 @@ export class VibeGuard {
    * drops first.
    */
   readonly autoDecisions = new Map<string, { outcome: 'allowed-once' | 'rejected'; reason: string }>()
+  /**
+   * callId → the ONE chat feedback line for a call the guard decided (reviewer
+   * allow, deterministic allow, or block), for the post-execute rewriter to
+   * append to the tool result — so the agent AND the user see what happened.
+   * `blocked` marks the deny lines (the reason text already rides the result).
+   * Consumed once by the rewriter; capped, oldest entry drops first.
+   */
+  readonly chatNotes = new Map<string, { text: string; blocked: boolean }>()
 
   constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
     this.rules = rules ?? new RuleStore()
