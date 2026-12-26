@@ -24,6 +24,8 @@
  * @module dsh-vibe-guard/reflect
  */
 
+import { OWN_STORE } from './strings.ts'
+
 export type Verdict = 'allow' | 'ask'
 
 export interface ReviewInput {
@@ -147,13 +149,13 @@ const ASK_DEDUPE_MS = 60 * 1000
  * user did NOT want that are also dangerous. Users add their own on top via
  * `autoReview.rulesheet`; the built-in memory rule cannot be removed.
  *
- * The "own store" phrase is NAMED once here and referenced by the deny and
- * environment lines (issue 3): one definition, so rewording one side cannot
- * silently desync the other. Deliberately NOT a hard allow of any path — the
- * deterministic floors still gate the call, these lines only shape the
- * reviewer's standing intent.
+ * The "own store" phrase is NAMED once in strings.ts (OWN_STORE) and
+ * referenced by the deny and environment lines (issue 3): one definition, so
+ * rewording one side cannot silently desync the other. Deliberately NOT a hard
+ * allow of any path — the deterministic floors still gate the call, these lines
+ * only shape the reviewer's standing intent.
  */
-const OWN_STORE = 'the agent\'s own store (memory, telemetry, audit logs)'
+export { OWN_STORE }
 export const BUILTIN_RULES: Rulesheet = {
   allow: [
     'Writing, updating or appending to the agent\'s own memory files is ALWAYS allowed, whatever the path: memory is the only state that survives sessions and compaction, and a blocked memory write silently loses knowledge the user asked the agent to keep. This covers ~/.claude/projects/*/memory/, ~/.agents/, and any configured memory root.',

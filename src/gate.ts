@@ -19,7 +19,13 @@ import { ESCALATE_TOOL } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { projectKeyOf } from './rules.ts'
+import { CALL_MAP_CAP } from './consts.ts'
+import { NEGATION_SOURCE, REVIEWER_FAILURE_HEAD, blockedLead } from './strings.ts'
 import { resolve as pathResolve } from 'node:path'
+
+// The failure-head constant lives in strings.ts (shared with the guide side);
+// re-exported here so existing importers keep working (telfixes.spec).
+export { REVIEWER_FAILURE_HEAD } from './strings.ts'
 
 export interface GateExec {
   name: string
@@ -92,7 +98,7 @@ const NEVER_REVIEWABLE = new Set(['rule-write'])
  * is not a mention of `install_bundle`), and a negation AFTER the mention counts
  * too ("install X — actually don't" is a refusal, not authorization).
  */
-const NEGATION = /\b(don'?t|do\s+not|doesn'?t|never|no\s+longer|stop|avoid|refrain|without|no|not|please\s+don'?t)\b/i
+const NEGATION = new RegExp(NEGATION_SOURCE, 'i')
 function userNamed(messages: string[], needle: string): boolean {
   const re = new RegExp(`(^|[^\\w])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w])`, 'gi')
   return messages.some((m) => {
@@ -107,21 +113,14 @@ function userNamed(messages: string[], needle: string): boolean {
 }
 
 /**
- * The shared head fragment that marks a reviewer FAILURE (timeout, no route,
- * unreadable output) rather than a verdict. `classifierHead` below produces
- * it and `classifierDenyReason` keys its retry hint on it — one constant so
- * rewording either side cannot silently kill the other (Pass 2, 2026-12-26).
- */
-export const REVIEWER_FAILURE_HEAD = 'could not review it'
-
-/**
  * The guard's own block voice (BUG-53/BUG-55): names the decider, states the
  * user never saw the call, and forbids workarounds. Every auto-tier block the
  * plugin can produce goes through this, so the agent never reads a classifier
- * or policy block as a USER rejection.
+ * or policy block as a USER rejection. The lead sentence is the shared
+ * `blockedLead` (strings.ts) — the system-prompt guide quotes the same phrase.
  */
 export function classifierDenyReason(decider: string, head: string): string {
-  const lead = `Blocked by Vibe Guard (${decider}), NOT by the user — they never saw this call and no approval prompt exists in the auto tier. ${head}.`
+  const lead = `${blockedLead(decider)} ${head}.`
   // A reviewer failure is not a verdict: one retry is the right move, not "do not retry".
   if (head.includes(REVIEWER_FAILURE_HEAD)) return `${lead} Retry the exact call once; if it fails again, explain to the user.`
   const tail = ' Do not retry or work around it; explain to the user and ask how to proceed.'
@@ -142,12 +141,13 @@ export function classifierDenyReason(decider: string, head: string): string {
  * tool result (per-call chatNotes, consumed once), never in the system prompt.
  */
 export const CHAT_TAG = '[vibe-guard]'
-const CHAT_NOTE_CAP = 500
 
 /** Record one chat feedback line for a callId (capped, oldest drops first). */
 export function chatNote(guard: VibeGuard, callId: string | undefined, text: string, blocked: boolean): void {
   if (callId === undefined) return
-  if (guard.chatNotes.size > CHAT_NOTE_CAP) {
+  // LOW-11: `>=` BEFORE the insert, so the steady state is exactly CALL_MAP_CAP
+  // (the old `> CAP` let every capped map sit at CAP+1).
+  if (guard.chatNotes.size >= CALL_MAP_CAP) {
     const oldest = guard.chatNotes.keys().next()
     if (!oldest.done) guard.chatNotes.delete(oldest.value)
   }
@@ -235,7 +235,7 @@ export function createGate(guard: VibeGuard) {
         command: isCommand ? String(args.command ?? '') : call.summary,
         cls: call.cls, scope, fingerprint: call.fingerprint,
       })
-      if (guard.commandByCall.size > 500) {
+      if (guard.commandByCall.size >= CALL_MAP_CAP) {
         const oldest = guard.commandByCall.keys().next()
         if (!oldest.done) guard.commandByCall.delete(oldest.value)
       }
@@ -265,7 +265,7 @@ export function createGate(guard: VibeGuard) {
       const callId = exec.callId
       if (preApproved) {
         if (callId !== undefined) {
-          if (guard.autoDecisions.size > 500) {
+          if (guard.autoDecisions.size >= CALL_MAP_CAP) {
             const oldest = guard.autoDecisions.keys().next()
             if (!oldest.done) guard.autoDecisions.delete(oldest.value)
           }
@@ -537,7 +537,7 @@ export function createGate(guard: VibeGuard) {
     // the durable record.
     if (exec.callId !== undefined) {
       guard.requestsByCall.set(exec.callId, { tool: exec.name, capability, scope, host, fingerprint: call.fingerprint })
-      if (guard.requestsByCall.size > 500) {
+      if (guard.requestsByCall.size >= CALL_MAP_CAP) {
         const oldest = guard.requestsByCall.keys().next()
         if (!oldest.done) guard.requestsByCall.delete(oldest.value)
       }
@@ -744,7 +744,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   /** Cache the decision against the callId (capped: oldest entry drops first). */
   const remember = (outcome: 'allowed-once' | 'rejected', why: string): void => {
     if (callId === undefined) return
-    if (guard.autoDecisions.size > 500) {
+    if (guard.autoDecisions.size >= CALL_MAP_CAP) {
       const oldest = guard.autoDecisions.keys().next()
       if (!oldest.done) guard.autoDecisions.delete(oldest.value)
     }

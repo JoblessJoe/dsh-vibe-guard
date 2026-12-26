@@ -10,6 +10,9 @@
  * @module dsh-vibe-guard/user-text
  */
 
+import { USER_MSG_KEEP } from './consts.ts'
+import { NEGATION_SOURCE } from './strings.ts'
+
 /** A `user/message` event, read structurally so the plugin does not depend on the
  * full Message type. */
 export interface UserMessageLike {
@@ -23,9 +26,6 @@ function textOf(content: unknown): string {
   if (Array.isArray(content)) return content.map((b) => (typeof b === 'object' && b !== null && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).join(' ')
   return ''
 }
-
-/** How many recent user messages are kept per session. */
-const KEEP = 50
 
 /**
  * The user's own words arrive under two source kinds (BUG-69):
@@ -78,8 +78,11 @@ const WEB_RESEARCH = /\b(research|look\s*up|search|google|find\s*out)\b[^.\n]{0,
 
 /** A refusal right before the research ask: "don't research the web, use the local copy"
  *  must NOT arm the fetch-only auto-pass (review B5). Mirrors the gate's NEGATION
- *  idea: a negation within the 40 characters before the match disqualifies it. */
-const NEGATION_BEFORE = /\b(don'?t|do\s+not|doesn'?t|never|no|not|stop|avoid|refrain|without)\b[^.\n]{0,40}$/i
+ *  idea: a negation within the 40 characters before the match disqualifies it.
+ *  The word list is the shared NEGATION_SOURCE (strings.ts); the WINDOW stays
+ *  narrower here on purpose — the match is bounded by sentence ends (`[^.\n]`),
+ *  so a wider before-window would catch negations from unrelated sentences. */
+const NEGATION_BEFORE = new RegExp(`${NEGATION_SOURCE}[^.\\n]{0,40}$`, 'i')
 
 function researchRequested(text: string): boolean {
   // matchAll needs a global flag; the shared pattern stays non-global.
@@ -123,7 +126,7 @@ export class UserTextTracker {
     else this.research.delete(sessionId)
     const list = this.seen.get(sessionId) ?? []
     list.push(text)
-    if (list.length > KEEP) list.shift()
+    if (list.length > USER_MSG_KEEP) list.shift()
     this.seen.set(sessionId, list)
     return true
   }

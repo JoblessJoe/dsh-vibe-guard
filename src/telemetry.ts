@@ -24,10 +24,10 @@
  */
 
 import { mkdirSync, chmodSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
+import { dirname } from 'node:path'
 import { createRequire } from 'node:module'
 import type { Decision } from './audit.ts'
+import { TELEMETRY_DB } from './paths.ts'
 
 export interface TelemetryConfig {
   /** Master switch. Default false — nothing is written unless the user opts in. */
@@ -64,7 +64,7 @@ export class Telemetry {
   private warned = false
 
   constructor(dbPath?: string, retentionDays: number = DEFAULT_RETENTION_DAYS) {
-    this.dbPath = dbPath ?? join(homedir(), '.dsh', 'vibe-guard', 'telemetry.sqlite')
+    this.dbPath = dbPath ?? TELEMETRY_DB
     try {
       mkdirSync(dirname(this.dbPath), { recursive: true })
       const DatabaseSync = loadDatabaseSync()

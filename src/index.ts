@@ -41,11 +41,10 @@ import { Telemetry, type TelemetryConfig } from './telemetry.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier.ts'
-import { join, dirname } from 'node:path'
+import { dirname } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-
-const TIER_FILE = join(homedir(), '.dsh', 'vibe-guard-tier.json')
+import { RULES_FILE, TIER_FILE } from './paths.ts'
+import { GUIDE_BLOCK_NOTE } from './strings.ts'
 
 /**
  * Auto-approval reviewer config. The reviewer is a separate model call that fires
@@ -186,7 +185,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
 const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
 
 /** The auto-tier head: no prompts; a block means rethink, then ask. */
-const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ("Blocked by Vibe Guard ... NOT by the user" = the reviewer's verdict, not a rejection.) Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
+const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ${GUIDE_BLOCK_NOTE} Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
 ` + GUIDE_REST
 
 /** The ask-tier head: prompts are literal here. */
@@ -194,7 +193,7 @@ const GUIDE_ASK_HEAD = `Vibe Guard ask tier: guard on, NO auto-review — flagge
 ` + GUIDE_REST
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
-  const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
+  const rulesFile = config.rulesFile ?? RULES_FILE
   const userText = new UserTextTracker()
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
     (sessionId, text) => userText.isUserText(sessionId, text), userText)
