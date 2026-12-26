@@ -155,8 +155,8 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
 /** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
 const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
 
-/** The auto-tier head: no prompts exist; a block means finish the turn and ask. */
-const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — flagged calls are judged by a reviewer LLM against your task. When a call is BLOCKED: finish your turn, tell the user what you planned and why it was blocked, and ask; if they approve, continue — their approval survives the reviewer's check. Never promise a prompt or wait for one. ("Blocked by Vibe Guard ... NOT by the user" = the reviewer's verdict, not a rejection; don't work around it.) Rule confirmations and explicit sandbox-escalation requests are the only things that do reach the user.
+/** The auto-tier head: no prompts; a block means rethink, then ask. */
+const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ("Blocked by Vibe Guard ... NOT by the user" = the reviewer's verdict, not a rejection.) Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
 ` + GUIDE_REST
 
 /** The ask-tier head: prompts are literal here. */
