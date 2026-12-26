@@ -154,6 +154,50 @@ export function chatNote(guard: VibeGuard, callId: string | undefined, text: str
   guard.chatNotes.set(callId, { text, blocked })
 }
 
+/**
+ * The single voice for auto-tier decisions (review R1): ONE pair of recorders
+ * that every auto-tier block/allow goes through — the gate's own conversion AND
+ * decideAutoTier's backstop — so the agent reads one voice no matter which
+ * site decided. The per-site `head` still names that site's actual reason; the
+ * helper owns the audit row and the guard-voice wrapper around it.
+ */
+export interface AutoTierSite {
+  guard: VibeGuard
+  scope: string
+  callId: string | undefined
+  tool: string
+  command: string
+  fingerprint: string
+  cls: string
+  provenance: 'reviewer' | 'class-default'
+  /** Present on the gate's own rows (it measured the call); absent on decideAutoTier's. */
+  latencyMs?: number
+}
+
+/** Record one blocked auto-tier call: a single audit row plus the guard-voice
+ *  deny reason the caller hands the agent (never the harness's "user rejected"). */
+export function recordBlocked(site: AutoTierSite & { decider: string; head: string }): string {
+  site.guard.audit.record({
+    id: site.callId ?? crypto.randomUUID(), at: Date.now(), session: site.scope,
+    tool: site.tool, command: site.command, fingerprint: site.fingerprint,
+    cls: site.cls, outcome: 'deny',
+    reason: `blocked: ${site.head} — not a user decision; the user never saw this call.`,
+    provenance: site.provenance,
+    ...(site.latencyMs !== undefined ? { latencyMs: site.latencyMs } : {}),
+  })
+  return classifierDenyReason(site.decider, site.head)
+}
+
+/** Record one allowed auto-tier call: exactly one audit row with the FINAL outcome. */
+export function recordAllowed(site: AutoTierSite & { reason: string }): void {
+  site.guard.audit.record({
+    id: site.callId ?? crypto.randomUUID(), at: Date.now(), session: site.scope,
+    tool: site.tool, command: site.command, fingerprint: site.fingerprint,
+    cls: site.cls, outcome: 'auto', reason: site.reason, provenance: site.provenance,
+    ...(site.latencyMs !== undefined ? { latencyMs: site.latencyMs } : {}),
+  })
+}
+
 /** Seconds with one decimal, for the reviewer timing in the feedback line. */
 function secs(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`
@@ -483,8 +527,11 @@ export function createGate(guard: VibeGuard) {
             tokens: usage,
           })
           if (v === 'allow') {
-            guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
-              reason: "auto: the approval reviewer found this call serves the user's task within its scope." })
+            recordAllowed({
+              guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
+              fingerprint: call.fingerprint, cls: call.cls, provenance: 'reviewer', latencyMs: decision.latencyMs,
+              reason: "auto: the approval reviewer found this call serves the user's task within its scope.",
+            })
             chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, call.fingerprint))}`, false)
             return allowOrBlockEscalation(true)
           }
@@ -516,13 +563,17 @@ export function createGate(guard: VibeGuard) {
             ? `the auto-approval classifier skipped this call (${off}), so this flagged call was not reviewed (${agentFacing(reason)})`
             : `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${agentFacing(reason)})`
           : `the deterministic policy refused it (${agentFacing(reason)})`
-      guard.audit.record({ ...decision, outcome: 'deny', provenance: reviewed ? 'reviewer' : 'class-default',
-        reason: `blocked: ${head} — not a user decision; the user never saw this call.` })
+      const decider = reviewed || sampledOut ? 'auto-approval classifier' : 'deterministic policy'
+      const denyReason = recordBlocked({
+        guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
+        fingerprint: call.fingerprint, cls: call.cls,
+        provenance: reviewed ? 'reviewer' : 'class-default', latencyMs: decision.latencyMs,
+        decider, head,
+      })
       chatNote(guard, exec.callId, `${CHAT_TAG} blocked`, true)
       // MED-5: a sampled-out skip is the classifier's own frequency decision,
       // not a deterministic refusal — name the decider accordingly.
-      const decider = reviewed || sampledOut ? 'auto-approval classifier' : 'deterministic policy'
-      return { kind: 'deny', reason: classifierDenyReason(decider, head) }
+      return { kind: 'deny', reason: denyReason }
     }
 
     // ask. Record the capability the call NEEDS as a pending request — not a
@@ -748,34 +799,33 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     guard.autoDecisions.set(callId, { outcome, reason: why })
   }
   /**
-   * Refuse in the guard's voice: one audit row plus one cached reason the gate
+   * Refuse in the guard's voice: ONE audit row plus one cached reason the gate
    * or the post-execute rewriter hands to the agent — never the harness's
-   * reason-less "the user rejected ..." text.
+   * reason-less "the user rejected ..." text. Goes through recordBlocked, the
+   * same recorder as the gate's own auto-tier block (R1: one voice).
    */
   const reject = (decider: string, head: string): string => {
     const full = reason.startsWith('escalate sandbox to')
       ? `${head} (this was a sandbox-escalation retry)` : head
-    guard.audit.record({
-      id: callId ?? crypto.randomUUID(), at: Date.now(), session: scope,
-      tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
-      cls: (cmdInfo?.cls ?? 'exec') as any, outcome: 'deny',
-      reason: `blocked: ${full} — not a user decision; the user never saw this call.`,
-      provenance: decider === 'auto-approval classifier' ? 'reviewer' : 'class-default',
+    const agentReason = recordBlocked({
+      guard, scope, callId, tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
+      cls: (cmdInfo?.cls ?? 'exec'), provenance: decider === 'auto-approval classifier' ? 'reviewer' : 'class-default',
+      decider, head: full,
     })
-    remember('rejected', classifierDenyReason(decider, full))
+    remember('rejected', agentReason)
     return 'rejected'
   }
   /**
-   * Allow in the guard's voice: one audit row plus the cached decision. Every
+   * Allow in the guard's voice: one audit row plus the cached decision, through
+   * recordAllowed — the same recorder as the gate's own allow path (R1). Every
    * decideAutoTier decision records EXACTLY one audit row (the gate defers its
    * own row when an escalation is pending), so the log keeps the one-row-per-
    * call invariant with the FINAL outcome.
    */
   const allow = (why: string, provenance: 'class-default' | 'reviewer' = 'class-default'): string => {
-    guard.audit.record({
-      id: callId ?? crypto.randomUUID(), at: Date.now(), session: scope,
-      tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
-      cls: (cmdInfo?.cls ?? 'exec') as any, outcome: 'auto', reason: why, provenance,
+    recordAllowed({
+      guard, scope, callId, tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
+      cls: (cmdInfo?.cls ?? 'exec'), reason: why, provenance,
     })
     remember('allowed-once', '')
     return 'allowed-once'
