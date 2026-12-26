@@ -553,6 +553,10 @@ export function createGate(guard: VibeGuard) {
     // the user — and explicit escalations already returned above. The reason names
     // the decider and, when the reviewer gave one, quotes its sentence.
     if (guard.currentTier(scope) === 'auto' && !isRule) {
+      // R2: the policy carries its own agent-facing wording — the gate never
+      // rewrites policy strings. At the ask tier `reason` is untouched, so
+      // this only differs where the policy supplied an `agentReason`.
+      const autoReason = resolution.agentReason ?? resolution.reason
       const reviewed = guard.reflect !== null && (guard.reflect.peekVerdict(scope, call.fingerprint) !== undefined
         || guard.reflect.peekFailure(scope, call.fingerprint) !== null)
       const off = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope, sampledOut) ?? null : null
@@ -560,9 +564,9 @@ export function createGate(guard: VibeGuard) {
         ? classifierHead(guard, scope, call.fingerprint)
         : off !== null
           ? sampledOut
-            ? `the auto-approval classifier skipped this call (${off}), so this flagged call was not reviewed (${agentFacing(reason)})`
-            : `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${agentFacing(reason)})`
-          : `the deterministic policy refused it (${agentFacing(reason)})`
+            ? `the auto-approval classifier skipped this call (${off}), so this flagged call was not reviewed (${autoReason})`
+            : `the auto-approval classifier is off for this session (${off}), so this flagged call could not be reviewed (${autoReason})`
+          : `the deterministic policy refused it (${autoReason})`
       const decider = reviewed || sampledOut ? 'auto-approval classifier' : 'deterministic policy'
       const denyReason = recordBlocked({
         guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
@@ -1001,20 +1005,6 @@ export function createDenialRewriter(guard: VibeGuard) {
     }
     return fixSandboxHint(guard, exec, result, next)
   }
-}
-
-/**
- * Policy reasons are written for the ask tier and the audit log ("ask: ... requires
- * a decision", "the LLM reviewer decides"). In the auto tier those words tell the
- * agent a user decision is pending, or that a review happened, when neither is
- * true — so the agent-facing copy says what actually holds: not auto-allowed.
- */
-export function agentFacing(reason: string): string {
-  return reason
-    .replace(/^ask: /, '')
-    .replace(/requires a decision\./, 'is not auto-allowed.')
-    .replace(/so this needs the user's decision\./, 'so it is not auto-allowed.')
-    .replace(/The LLM reviewer decides whether this read serves the user's task\./, 'No reviewer cleared it.')
 }
 
 /**

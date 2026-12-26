@@ -228,12 +228,21 @@ test('the per-session review limit is named too', async () => {
 })
 
 test('deterministic blocks never say a user decision is pending or that a reviewer decides', async () => {
-  const { agentFacing } = await import('../src/gate.ts')
-  assert.equal(agentFacing('ask: class "destructive" requires a decision.'), 'class "destructive" is not auto-allowed.')
-  assert.equal(agentFacing('ask: class "x" is set to deny, so this needs the user\'s decision.'), 'class "x" is set to deny, so it is not auto-allowed.')
-  const secrets = agentFacing('ask: cat .env touches a secrets path. The LLM reviewer decides whether this read serves the user\'s task.')
-  assert.doesNotMatch(secrets, /reviewer decides|^ask:/)
-  assert.match(secrets, /No reviewer cleared it/)
+  // R2: the policy carries its own agent-facing wording (`agentReason`) — the
+  // gate no longer regex-rewrites policy strings. Both wordings keep the same
+  // meaning the old agentFacing() rewrites produced.
+  const { Policy } = await import('../src/policy.ts')
+  const { VibeGuard } = await import('../src/guard.ts')
+  const g = new VibeGuard(STRICT_TABLE)
+  const base = { fingerprint: 'fp', scope: 's1', host: null, tool: 'bash', command: 'x' }
+  const r = g.policy.resolve({ ...base, cls: 'destructive' })
+  assert.equal(r.agentReason, 'class "destructive" is not auto-allowed.')
+  assert.equal(r.reason, 'ask: class "destructive" requires a decision.', 'the audit/ask wording is unchanged')
+  const secrets = g.policy.resolve({ ...base, cls: 'secrets', command: 'cat .env' })
+  assert.equal(secrets.agentReason, 'cat .env touches a secrets path. No reviewer cleared it.')
+  assert.doesNotMatch(secrets.agentReason ?? '', /reviewer decides|^ask:/)
+  const opaque = g.policy.resolve({ ...base, cls: 'exec', opaque: true, command: 'echo $HOME' })
+  assert.match(opaque.agentReason ?? '', /^the command cannot be parsed/, 'the ask: prefix is gone in the agent copy')
 })
 
 test('vibe_guard_justify says refused / failed in the auto tier, never a bare "ask"', async () => {

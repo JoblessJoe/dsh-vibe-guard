@@ -54,6 +54,16 @@ export const DEFAULT_TABLE: ClassTable = {
 export interface Resolution {
   mode: Mode
   reason: string
+  /**
+   * The agent-facing wording when it differs from `reason` (R2): `reason` is
+   * written for the ask tier and the audit log ("ask: ... requires a
+   * decision", "the LLM reviewer decides"), which in the auto tier would tell
+   * the agent a user decision is pending or that a review happened when
+   * neither is true. The policy now carries BOTH wordings instead of the gate
+   * regex-rewriting strings across the module boundary. Undefined = the agent
+   * faces `reason` unchanged.
+   */
+  agentReason?: string
   provenance: Provenance
   /** Presentation text for the UI, distinct from the logged reason. */
   displayReason: Record<string, string>
@@ -170,6 +180,8 @@ export class Policy {
       const reason = `ask: ${input.command} touches a secrets path. The LLM reviewer decides whether this read serves the user's task.`
       return {
         mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
+        // R2: at the auto tier no review happened from the agent's seat — say so.
+        agentReason: `${input.command} touches a secrets path. No reviewer cleared it.`,
         hint: SECRETS_HINT,
       }
     }
@@ -268,7 +280,11 @@ export class Policy {
     // ()" instead of the rule-write explanation (Pass 2, 2026-12-26).
     if (input.opaque === true && input.cls !== 'rule-write') {
       const reason = `ask: the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`
-      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
+      return {
+        mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
+        agentReason: `the command cannot be parsed (${input.command}), so its effect is unknown. The class default cannot auto-allow what the parser cannot read.`,
+        hint: ESCALATE_HINT,
+      }
     }
 
     // 7. Destructive is scoped by where it lands. Deleting inside the workspace is
@@ -293,7 +309,11 @@ export class Policy {
     // rule block outright, and both say so in their hint.
     if (mode === 'deny') {
       const reason = `ask: class "${input.cls}" is set to deny, so this needs the user's decision.`
-      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
+      return {
+        mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
+        agentReason: `class "${input.cls}" is set to deny, so it is not auto-allowed.`,
+        hint: ESCALATE_HINT,
+      }
     }
     // `exec` means "the parser cannot tell what this does". A command that reaches
     // the class default as `exec` has already been shown to stay inside the workspace
@@ -309,6 +329,10 @@ export class Policy {
     const reason = mode === 'auto'
       ? `auto: class "${input.cls}" is auto-allowed by the mode table.`
       : `ask: class "${input.cls}" requires a decision.`
-    return { mode, reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
+    return {
+      mode, reason, provenance: 'class-default', displayReason: { en: reason },
+      agentReason: mode === 'ask' ? `class "${input.cls}" is not auto-allowed.` : undefined,
+      hint: ESCALATE_HINT,
+    }
   }
 }
