@@ -146,14 +146,14 @@ export const name = 'dsh-vibe-guard'
 export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPrompt']
 
 /**
- * Agent-facing guide to the rulesheet (injected as a system-prompt section). It makes the
- * mechanism discoverable: the agent learns that standing rules exist, that the user can edit
- * them at any time, and that it should PROPOSE an edit when a block was caused by a rule the
- * user no longer wants — or when the user wants a new rule. It changes no decision.
+ * Agent-facing guide (injected as a system-prompt section). It makes the mechanism
+ * discoverable: the agent learns WHAT its permission setting is, that standing rules
+ * exist and the user can edit them, and that it should PROPOSE an edit when a block
+ * was caused by a rule the user no longer wants — or when the user wants a new rule.
+ * The opening line is chosen per tier at assembly time; it changes no decision.
  */
-const RULESHEET_AGENT_GUIDE = `Your permission setting is VIBE GUARD, auto tier. It is an automatic approval layer that sits between the file sandbox (workspace-write) and full access: you work fully autonomously, without approval prompts to the user and without getting stuck waiting on them, while the guard catches the calls that could break things. Dangerous calls do not stop the user — a separate reviewer LLM judges each one.
-
-How the reviewer works: for any call it flags, a second model call decides whether that call is needed to finish the user's task and whether it is destructive in an unknown way. Needed and not newly-destructive → it runs. Otherwise → it is blocked in the guard's voice. The user is never asked; they only see what you tell them.
+/** The shared body: how the reviewer judges, the rulesheet, and what blocks mean. */
+const GUIDE_REST = `How the reviewer works: for any call it flags, a second model call decides whether that call is needed to finish the user's task and whether it is destructive in an unknown way. Needed and not newly-destructive → it runs. Otherwise → it is blocked in the guard's voice. The user is never asked; they only see what you tell them.
 
 The reviewer first checks a standing RULESHEET of allow / deny / environment rules, then judges the call against what the user asked.
 
@@ -168,6 +168,12 @@ The built-in rule that the agent's own memory-directory writes are always allowe
 Blocks are the guard's own decisions, never the user's: a deny that says "Blocked by Vibe Guard ... NOT by the user" means the auto-approval classifier model stopped the call because it was not what the user wanted or was not cleared as safe — the user never saw it and will not be asked about it. Read such blocks as a classifier verdict, not a user rejection, and do not retry or work around them; if the user should decide, say so and ask them.
 
 At the auto tier NOTHING you trigger ever reaches the user as an approval prompt: calls the guard would otherwise ask about — including sandbox escalations (sandbox_permissions + justification) — are resolved here by the classifier and either run or are blocked without the user seeing anything. Your runtime context's "Approval prompts are enabled in this session" line describes this pipeline, not a prompt reaching the user. So never tell the user "you'll get an approval prompt" — just run the command, or report the block in your own words.`
+
+/** The ask-tier opening: the guard is off, prompts really do reach the user. */
+const GUIDE_ASK_HEAD = `Your permission setting is VIBE GUARD, ask tier — the guard is installed but NOT auto-reviewing: calls it flags are asked of the user through the real approval prompts (the "Approval prompts are enabled" line in your runtime context is literal here). So you CAN tell the user a prompt is coming, and a user decision is the only thing that clears a flagged call. The rulesheet and ledger below still apply.`
+
+/** The auto-tier opening: name the setting, say what it buys, describe the reviewer. */
+const GUIDE_AUTO_HEAD = `Your permission setting is VIBE GUARD, auto tier. It is an automatic approval layer that sits between the file sandbox (workspace-write) and full access: you work fully autonomously, without approval prompts to the user and without getting stuck waiting on them, while the guard catches the calls that could break things. Dangerous calls do not stop the user — a separate reviewer LLM judges each one.
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? join(homedir(), '.dsh', 'vibe-guard-rules.jsonl')
