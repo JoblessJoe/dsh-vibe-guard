@@ -103,15 +103,27 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Generic defaults ship built in (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls), and a built-in rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
+- **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. `classes` says which effect classes consult the reviewer at all. Defaults = every flagged call in the configured classes, up to the caps.
+- **Route per session:** `provider`/`model` pin reviews on a spare model; a single session can be pinned elsewhere via `POST /api/dsh-vibe-guard/review-route` (cleared with an empty body). At startup a configured provider/model that the host's registry does not offer is a logged warning.
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` calls — those are how you *grant* authority, so they must be your click, not the model's.
 
 ```yaml
 autoReview:
   enabled: true            # false = every block is rejected, no review
-  provider: <route>        # optional; default = the session's own model route
-  model: <model-id>        # optional; no second model needed in VRAM
+  provider: <route>        # optional; default = the session's own model route.
+                           # Independent of `model`: set one alone, blank = session.
+                           # A per-session pin (POST /api/dsh-vibe-guard/review-route)
+                           # overrides both for one session; empty body clears it.
+  model: <model-id>        # optional; no second model needed in VRAM. Checked against
+                           # the host's registry at startup — a mismatch is a warning,
+                           # not a crash; reviews fail closed until it is fixed.
+  reasoningEffort: <effort> # optional adapter effort id (e.g. low); unset = adapter default
   timeoutMs: 30000
   classes: [network, outside-workspace, destructive, exec]  # default set
+  sampleRate: 1            # fraction of FLAGGED calls that get a review, in [0,1].
+                           # 1 = every flagged call (default, today's behavior);
+                           # 0 = the reviewer never fires; a skipped call blocks
+                           # like any unreviewed deterministic refusal.
   maxPerSession: 50
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging
