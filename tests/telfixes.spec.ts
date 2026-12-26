@@ -268,3 +268,40 @@ test('issue 4: a tripped cap is recorded as a review-cap telemetry event', async
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------------------
+// Issue 3: the rulesheet's "never delete data" line read as covering the
+// agent's OWN store, so a telemetry/audit prune looked like user-data purge.
+// Fix: name the own store once (OWN_STORE) and narrow the deny to USER data.
+// Deliberately NOT a hard allow of any path — the deterministic floors keep
+// gating the call; these lines only shape the reviewer's standing intent.
+// ---------------------------------------------------------------------------
+test('issue 3: the built-in rules name the own store and narrow purge to USER data', () => {
+  const { BUILTIN_RULES } = reflect
+  // The environment line defines the own store once, in the reviewer's prompt.
+  const envLine = BUILTIN_RULES.environment.find((l) => l.includes("agent's own store"))
+  assert.ok(envLine !== undefined, 'an own-store environment line exists')
+  assert.match(envLine ?? '', /telemetry/)
+  assert.match(envLine ?? '', /audit logs/)
+  assert.match(envLine ?? '', /pruning, compacting, and rotating it is pre-approved/)
+  // The purge deny now excludes the own store explicitly — one definition,
+  // referenced by both lines, so a reword cannot desync them silently.
+  const purgeDeny = BUILTIN_RULES.deny.find((l) => /purge only on the user's explicit request/.test(l))
+  assert.ok(purgeDeny !== undefined, 'the purge deny line still exists')
+  assert.match(purgeDeny ?? '', /USER's configs/)
+  assert.match(purgeDeny ?? '', /excludes the agent's own store/)
+  // The phrase is ONE named definition referenced by three lines (issue 3's
+  // whole point): the own-store env line, the workspace-write exception, the
+  // narrowed deny.
+  const ownStoreMentions = [...BUILTIN_RULES.deny, ...BUILTIN_RULES.environment]
+    .filter((l) => l.includes("the agent's own store")).length
+  assert.equal(ownStoreMentions, 3, 'the deny line and both environment lines reference the same definition')
+  // No hard-allow snuck in: the allow list is untouched (the deterministic
+  // floors still gate own-store calls like any other).
+  assert.equal(BUILTIN_RULES.allow.length, 4)
+  assert.ok(!BUILTIN_RULES.allow.some((l) => /purge|own store|telemetry/i.test(l)))
+  // The merge keeps both lines over a user's config (BUG-60 regression guard).
+  const merged = reflect.mergedRulesheet({ deny: ['my own deny'] })
+  assert.ok(merged.environment.includes(envLine!))
+  assert.ok(merged.deny.includes(purgeDeny!))
+})
