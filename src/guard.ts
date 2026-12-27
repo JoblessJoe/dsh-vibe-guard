@@ -231,9 +231,15 @@ export class VibeGuard {
    * without their own entry (and clears per-session overrides — the restart
    * path); with one, it moves only that session. Secrets stay reviewable (ask)
    * and rule-write stays a confirmed call at every tier.
+   *
+   * BUG-80: `'current'` is the routes' "no session id" sentinel (a session the
+   * picker has not named yet), NOT a session key. Passing it through used to
+   * store a dead per-session entry under the literal key `'current'` while the
+   * default tier stayed put — the picker showed one tier, the gate enforced
+   * another. It now takes the default path, exactly like `undefined`.
    */
   applyTier(tier: 'auto' | 'ask', sessionId?: string): VibeGuardView {
-    if (sessionId === undefined) {
+    if (sessionId === undefined || sessionId === 'current') {
       this.tiers.clear()
       this.defaultTier = tier
     } else {

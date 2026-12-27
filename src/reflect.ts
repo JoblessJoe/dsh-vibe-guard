@@ -437,7 +437,13 @@ export class Reflector {
     // A tripped cap short-circuits to `ask` WITHOUT touching the reviewer or
     // storing a verdict — a failed review keeps its slot, so a tripped cap stays
     // tripped for the rest of the session.
-    if (!preReserved && !this.reserve(input.scope)) return 'ask'
+    // BUG-77: the internally reserved slot must be accounted EXACTLY like the
+    // pre-reserved one — noteSuccess must not spend it a second time (the old
+    // code incremented `reviews` in both reserve AND noteSuccess, so a manual
+    // vibe_guard_justify burned TWO cap slots per call), and the reservation
+    // must be settled (it used to leak in `reserved` forever).
+    const reservedHere = !preReserved && this.reserve(input.scope)
+    if (!preReserved && !reservedHere) return 'ask'
     const withRules = { ...input, rulesheet: input.rulesheet ?? this.rulesheet }
     let d: VerdictDetail
     try {
@@ -449,15 +455,18 @@ export class Reflector {
         : { v: raw?.v === 'allow' ? 'allow' : 'ask', reason: typeof raw?.reason === 'string' ? raw.reason : null,
             ...typeof raw?.failed === 'string' ? { failed: raw.failed } : {} }
       // Unreadable output is a reviewer failure, not a verdict: count it against the backstop.
+      // BUG-77: `preReserved || reservedHere` — with the slot spent by reserve
+      // above (either caller's reserve or this one's), a success must not spend
+      // it a SECOND time; noteSuccess(true) only resets the failure streak.
       if (d.failed !== undefined) this.noteFailure(input.scope)
-      else this.noteSuccess(input.scope, preReserved)
+      else this.noteSuccess(input.scope, preReserved || reservedHere)
     } catch (e) {
       this.noteFailure(input.scope)
       d = { v: 'ask', reason: null, failed: failureCause(e) }
     }
     // The reservation is closed either way — success or failure — the slot
     // stays spent (issue 4: failures count toward the session cap).
-    if (preReserved) this.settle(input.scope)
+    if (preReserved || reservedHere) this.settle(input.scope)
     // B1: an `ask` verdict is a short dedupe, an `allow` a full-TTL consumable.
     // A FAILED review is stored only so the gate can say "reviewer failure" in the
     // agent's text; peek/take ignore it, so a retry gets a fresh review instead of

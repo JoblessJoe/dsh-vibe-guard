@@ -30,6 +30,11 @@ const json = (body: unknown, status = 200): Response =>
  * Origin (review B11): when an Origin header IS present it must be same-origin —
  * a DNS-rebinding page or another local origin cannot read the decision history
  * (commands, fingerprints, session ids) even if the gateway fence regresses.
+ *
+ * The GET routes (state, decisions) check BOTH fences too: they are read-only,
+ * but they leak commands, fingerprints and session ids, and a cross-site embed
+ * that could read them would be a (limited) information disclosure. The fence is
+ * uniform now; there is no read/write split to remember.
  */
 const crossSite = (request: Request): boolean =>
   request.headers.get('sec-fetch-site') === 'cross-site'
@@ -90,7 +95,7 @@ export function buildRoutes(
       path: '/api/dsh-vibe-guard/state',
       methods: ['GET'],
       handle: async (request) => {
-        if (foreignOrigin(request)) return json({ ok: false, code: 'foreignOrigin' }, 403)
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
         const url = new URL(request.url)
         const session = url.searchParams.get('session') ?? 'current'
         if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
@@ -101,7 +106,7 @@ export function buildRoutes(
       path: '/api/dsh-vibe-guard/decisions',
       methods: ['GET'],
       handle: async (request) => {
-        if (foreignOrigin(request)) return json({ ok: false, code: 'foreignOrigin' }, 403)
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
         const url = new URL(request.url)
         const session = url.searchParams.get('session') ?? 'current'
         if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)

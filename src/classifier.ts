@@ -399,6 +399,17 @@ function inPlaceWrite(part: string): boolean {
 }
 
 /**
+ * BUG-79: a plain `gunzip file.gz` is NOT a read — it deletes the archive and
+ * writes the extracted file. Only `gunzip -c` / `--stdout` (stdout, source
+ * kept) stays read-only, like `zcat`, which only ever prints.
+ */
+function decompressWrite(part: string): boolean {
+  const argv = words(part)
+  if (argv[0] !== 'gunzip') return false
+  return !argv.slice(1).some((a) => a === '-c' || a === '--stdout')
+}
+
+/**
  * Hosts named in URLs or as bare host arguments. Bare hosts (a Tailscale name,
  * `pi`, `backupjo`) have no TLD, so they must be captured too — otherwise a
  * grant for `ssh pi` can never be keyed on a host and the network tier is
@@ -406,10 +417,31 @@ function inPlaceWrite(part: string): boolean {
  */
 function hostsIn(part: string): string[] {
   const out: string[] = []
-  for (const m of part.matchAll(/https?:\/\/([^/\s:?#]+)/g)) out.push(normalizeHost(m[1]))
+  for (const m of part.matchAll(/(?:https?|ssh|git):\/\/(?:[^/@\s]+@)?([^/\s:?#]+)/g)) out.push(normalizeHost(m[1]))
   const argv = words(part)
   const cmd = argv[0] ?? ''
-  if (['ssh', 'scp', 'sftp', 'nc', 'ncat', 'ping', 'dig', 'nslookup', 'mosh'].includes(cmd)) {
+  // BUG-76: the REMOTE side of a transfer is a `host:path` scp-style spec, not
+  // the first word that looks like a host. The old scan took the first
+  // non-flag argument, so `scp file.txt pi:/x` keyed on `file.txt` (the real
+  // host was never allowlistable) and rsync/git scp-URLs were missed entirely.
+  // `scp`/`rsync` accept `[user@]host:path`; `git` only `user@host:path` (a
+  // bare `host:path` is a local path to git). A Windows drive (`C:\...`) is
+  // not a host.
+  if (cmd === 'scp' || cmd === 'rsync' || cmd === 'git') {
+    const spec = cmd === 'git' ? /^[^@\s/]+@([^:/\s]+):/ : /^(?:[^@\s/]+@)?([^:/\s]+):/
+    for (const a of argv.slice(1)) {
+      if (a.startsWith('-') || /^[A-Za-z]:[\\/]/.test(a)) continue
+      const host = spec.exec(a)?.[1]
+      if (host === undefined || host.length < 2 || /^\d+$/.test(host)) continue
+      if (/^[a-z0-9][a-z0-9._-]*$/i.test(host) && host !== 'localhost') {
+        out.push(normalizeHost(host))
+        break
+      }
+    }
+  }
+  // ssh/sftp/mosh take the host as a bare argument (`ssh pi`, `sftp user@host`);
+  // they have no path operands, so a bare-word scan is correct for them.
+  if (['ssh', 'sftp', 'nc', 'ncat', 'ping', 'dig', 'nslookup', 'mosh'].includes(cmd)) {
     for (const a of argv.slice(1)) {
       if (a.startsWith('-')) continue
       // `-p 2222`, `-i key`, `user@host`, `[host]`, `host:path`
@@ -535,7 +567,7 @@ export function classify(
       } else {
         cls = stricter(cls, 'network')
       }
-    } else if (WRITE_COMMANDS.has(cmd) || inPlaceWrite(part)) {
+    } else if (WRITE_COMMANDS.has(cmd) || inPlaceWrite(part) || decompressWrite(part)) {
       cls = stricter(cls, 'workspace-write')
     } else if (TOOLCHAIN.has(cmd)) {
       cls = stricter(cls, 'exec')
@@ -570,10 +602,10 @@ export function classify(
       }
       paths.push(p); partPaths++
       // Writing into system directories is never ordinary project work.
-      if (SYSTEM_DIR.test(p) && (targets.includes(raw0) || WRITE_COMMANDS.has(cmd) || DESTRUCTIVE.has(cmd) || inPlaceWrite(part))) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
+      if (SYSTEM_DIR.test(p) && (targets.includes(raw0) || WRITE_COMMANDS.has(cmd) || DESTRUCTIVE.has(cmd) || inPlaceWrite(part) || decompressWrite(part))) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
       if (cls === 'destructive' && /(^|\/)\.git(\/|$)/.test(p)) insideWorkspace = false // deleting the repo's own history
       if (isSecretPath(p, home, loose) && !(/^(\.env|[\w-]+\.env)/.test(base) && dotenvUsable(cmd, part, command))) cls = 'secrets'
-      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace' && !(READ_ONLY.has(cmd) && !targets.includes(raw0) && cmd !== 'find' && cmd !== 'tar' && !inPlaceWrite(part))) {
+      else if (classifyPath(p, workspaceRoot, home) === 'outside-workspace' && !(READ_ONLY.has(cmd) && !targets.includes(raw0) && cmd !== 'find' && cmd !== 'tar' && !inPlaceWrite(part) && !decompressWrite(part))) {
         cls = stricter(cls, 'outside-workspace')
         insideWorkspace = false
       }

@@ -46,7 +46,7 @@ export const PRIOR_APPROVALS_TO_AUTO = 3
  * two copies of the same 24h. Re-exported here for existing importers.
  */
 export { GRANT_TTL_MS } from './consts.ts'
-import { GRANT_TTL_MS } from './consts.ts'
+import { CALL_MAP_CAP, GRANT_TTL_MS } from './consts.ts'
 
 /** Hard cap so a long-lived `dsh web` process cannot grow without bound. */
 export const MAX_LEDGER_ENTRIES = 1000
@@ -104,6 +104,15 @@ export class TrustLedger {
   countApproval(fingerprint: string, scope = '*'): number {
     const key = `${scope}\u0000${fingerprint}`
     const n = (this.approvals.get(key) ?? 0) + 1
+    // BUG-78: this map was the ledger's one unbounded structure (the entries
+    // array is capped at MAX_LEDGER_ENTRIES; approvals grew with every
+    // fingerprint x scope the process ever saw). Same idiom as the gate's
+    // capped maps (LOW-11): `>=` BEFORE the insert, oldest (insertion order)
+    // drops first, so the steady state is exactly CALL_MAP_CAP.
+    if (this.approvals.size >= CALL_MAP_CAP && !this.approvals.has(key)) {
+      const oldest = this.approvals.keys().next()
+      if (!oldest.done) this.approvals.delete(oldest.value)
+    }
     this.approvals.set(key, n)
     return n
   }
