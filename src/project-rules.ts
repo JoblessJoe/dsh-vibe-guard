@@ -114,7 +114,12 @@ export function collectProjectRules(cfg: ProjectRulesConfig, root: string | null
   const candidates: Array<{ source: string; path: string }> = []
   for (const f of cfg.files ?? []) {
     const p = expand(String(f))
-    candidates.push({ source: p, path: isAbsolute(p) ? p : (root !== null ? resolve(root, p) : p) })
+    // Relative paths key on the session's workspace root. Without a root there
+    // is nothing to key on: skip, never guess against the daemon's CWD (the
+    // projectrules spec pins this — a stray AGENTS.md in the CWD must not leak
+    // into a session that has no workspace).
+    if (!isAbsolute(p) && root === null) continue
+    candidates.push({ source: p, path: isAbsolute(p) ? p : resolve(root as string, p) })
   }
   if (cfg.agentsMd !== false && root !== null) {
     const p = join(root, 'AGENTS.md')
