@@ -17,6 +17,8 @@ import { Audit, type Decision } from './audit.ts'
 import { RuleStore, type Rule } from './rules.ts'
 import { RulesheetStore } from './rulesheet-store.ts'
 import type { UserTextTracker } from './user-text.ts'
+import type { Trajectory } from './trajectory.ts'
+import { CALL_MAP_CAP } from './consts.ts'
 
 /** Tools whose arguments carry a command string. */
 export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
@@ -68,6 +70,77 @@ export class VibeGuard {
    * later analysis. Fail-safe: a broken sink never affects decisions.
    */
   telemetry: import('./telemetry.ts').Telemetry | null = null
+  /**
+   * Trajectory sink (trajectory.ts): the same decisions and events written into
+   * the dsh session log as ignorable plugin records. Null = off (tests, hosts
+   * without the API). Never affects a decision.
+   */
+  trajectory: Trajectory | null = null
+  /**
+   * sessionId → one-line notices the agent AND user must see on the next tool
+   * result of that session (out-of-band changes: tier, rulesheet, grants, …).
+   * Drained by the post-execute rewriter. Capped per session and overall.
+   */
+  readonly notices = new Map<string, string[]>()
+  /** Sessions already told the guard is inert for them (once each). */
+  readonly inertNoted = new Set<string>()
+  /** Sessions already told their reviewer backstop tripped (once each). */
+  readonly backstopNoted = new Set<string>()
+
+  /**
+   * ONE emit for every lifecycle/state event: telemetry row + trajectory record.
+   * Both sinks are fail-safe. `notice` additionally queues a visible line for the
+   * session's next tool result (use for changes the agent must know about).
+   */
+  emit(kind: string, scope: string | null, detail: Record<string, unknown> = {}, notice?: string): void {
+    try { this.telemetry?.event(kind, scope, detail) } catch { /* fail-safe */ }
+    try { this.trajectory?.record('event', scope, { kind, ...detail }) } catch { /* fail-safe */ }
+    if (notice !== undefined && scope !== null && scope !== '' && scope !== 'current') this.notify(scope, notice)
+  }
+
+  /** Queue one visible line for a session's next tool result. */
+  notify(scope: string, text: string): void {
+    const list = this.notices.get(scope) ?? []
+    if (list.length >= 20) list.shift()
+    list.push(text)
+    if (!this.notices.has(scope) && this.notices.size >= CALL_MAP_CAP) {
+      const oldest = this.notices.keys().next()
+      if (!oldest.done) this.notices.delete(oldest.value)
+    }
+    this.notices.set(scope, list)
+  }
+
+  /** Notices every session must see once (rulesheet edit, default-tier change, …). */
+  private globalNotices: Array<{ id: number; text: string }> = []
+  private globalSeq = 0
+  private seenGlobal = new Map<string, number>()
+
+  /** Queue one line for EVERY session, shown on each session's next tool result. */
+  notifyAll(text: string): void {
+    this.globalNotices.push({ id: ++this.globalSeq, text })
+    if (this.globalNotices.length > 50) this.globalNotices.shift()
+  }
+
+  /** A session starts listening for global notices from now on (called on its first user message). */
+  touchSession(scope: string): void {
+    if (this.seenGlobal.has(scope)) return
+    if (this.seenGlobal.size >= CALL_MAP_CAP) {
+      const oldest = this.seenGlobal.keys().next()
+      if (!oldest.done) this.seenGlobal.delete(oldest.value)
+    }
+    this.seenGlobal.set(scope, this.globalSeq)
+  }
+
+  /** Drain this session's queue plus the global notices it has not seen (consumed once). */
+  takeNotices(scope: string | undefined): string[] {
+    if (scope === undefined) return []
+    const own = this.notices.get(scope) ?? []
+    this.notices.delete(scope)
+    const seen = this.seenGlobal.get(scope) ?? this.globalSeq
+    const fresh = this.globalNotices.filter((n) => n.id > seen).map((n) => n.text)
+    if (this.seenGlobal.has(scope) || fresh.length > 0) this.seenGlobal.set(scope, this.globalSeq)
+    return [...own, ...fresh]
+  }
   /**
    * Token usage of the LAST reviewer call — REMOVED as shared state (it raced
    * between concurrent reviews). Usage now travels through the reviewer's
@@ -166,6 +239,12 @@ export class VibeGuard {
     this.rulesheets = rulesheets ?? new RulesheetStore(null)
     this.userText = userText
     this.policy = new Policy(this.ledger, this.network, this.capabilities, table, this.rules)
+    // ONE choke point for every decision (allow, deny, ask): telemetry row +
+    // trajectory record. Both are read lazily so they can be attached later.
+    this.audit.sink = (d) => {
+      try { this.telemetry?.decision(d) } catch { /* fail-safe */ }
+      try { this.trajectory?.record('decision', d.session, { ...d }) } catch { /* fail-safe */ }
+    }
   }
 
   /** Revoke a grant, a capability grant, or a rule. A rule is revoked by its id. */

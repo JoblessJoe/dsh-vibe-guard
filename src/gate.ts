@@ -284,6 +284,19 @@ export function recordAllowed(site: AutoTierSite & { reason: string }): void {
   })
 }
 
+/**
+ * The reviewer backstop (failure streak / session cap) just switched this session
+ * to "reviewer off": say so ONCE, at the moment it happens, not only on the next
+ * blocked call (T14).
+ */
+function noteBackstop(guard: VibeGuard, scope: string): void {
+  const why = guard.reflect?.unavailableReason(scope) ?? null
+  if (why === null || guard.backstopNoted.has(scope)) return
+  guard.backstopNoted.add(scope)
+  guard.emit('review-backstop-tripped', scope, { reason: why },
+    `${CHAT_TAG} auto-review is now off for this session (${why}); flagged calls are blocked without review until it recovers or a new session starts.`)
+}
+
 /** Seconds with one decimal, for the reviewer timing in the feedback line. */
 function secs(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`
@@ -350,7 +363,16 @@ export function createGate(guard: VibeGuard) {
     const args = (exec.arguments ?? {}) as Record<string, unknown>
     const session = exec.agent?.session
     const scope = session?.id ?? 'session:anonymous'
-    if (!guard.hostIsPreset(scope)) return next()
+    if (!guard.hostIsPreset(scope)) {
+      // The guard is inert here — say so ONCE per session instead of letting the
+      // user assume they are guarded (T22).
+      if (!guard.inertNoted.has(scope)) {
+        guard.inertNoted.add(scope)
+        guard.emit('guard-inert', scope, { reason: 'host sandbox is not workspace-write', tool: exec.name },
+          `${CHAT_TAG} not guarding this session: its sandbox is not workspace-write, so Vibe Guard stands down.`)
+      }
+      return next()
+    }
     const root = session?.header?.cwd ?? process.cwd()
     const t0 = performance.now()
     const call = classify(exec.name, args, root, (p) => resolvePath(p))
@@ -396,7 +418,9 @@ export function createGate(guard: VibeGuard) {
     const allowOrBlockEscalation = async (preApproved = false): Promise<GateDecision> => {
       if (!wantsEscalation) return next()
       const callId = exec.callId
+      const escDetail = { tool: exec.name, permissions: String(args.sandbox_permissions), justification: String(args.justification ?? ''), command: String(args.command ?? '') }
       if (preApproved) {
+        guard.emit('sandbox-escalation', scope, { ...escDetail, outcome: 'allowed', via: 'pre-approved exit' })
         if (callId !== undefined) {
           if (guard.autoDecisions.size >= CALL_MAP_CAP) {
             const oldest = guard.autoDecisions.keys().next()
@@ -413,6 +437,7 @@ export function createGate(guard: VibeGuard) {
         agent: exec.agent,
         ...exec.signal !== undefined ? { signal: exec.signal } : {},
       }, scope)
+      guard.emit('sandbox-escalation', scope, { ...escDetail, outcome: outcome === 'allowed-once' ? 'allowed' : 'refused' })
       if (outcome === 'allowed-once') return next()
       // decideAutoTier recorded the audit row and cached the classifier-voice
       // reason; hand it to the pipeline as the gate's own deny and consume the
@@ -554,7 +579,7 @@ export function createGate(guard: VibeGuard) {
         guard.reflect.takeVerdict(scope, call.fingerprint)
         guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
           reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
-        chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — your typed messages authorize it${reasonClause(rReason)}`, false)
+        chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — the reviewer's stored verdict for this exact command applies${reasonClause(rReason)}`, false)
         return allowOrBlockEscalation(true)
       }
       // A stored `ask` verdict falls through to the single auto-tier conversion
@@ -591,11 +616,11 @@ export function createGate(guard: VibeGuard) {
         // falling through to the generic "deterministic policy refused it".
         const backstop = guard.reflect.unavailableReason(scope)
         if (backstop !== null) {
-          guard.telemetry?.event('review-cap', scope, { reason: backstop })
+          guard.emit('review-cap', scope, { reason: backstop })
         } else {
-          guard.telemetry?.event('review-sampled-out', scope, {
+          guard.emit('review-sampled-out', scope, {
             reason: guard.reflect.unavailableReason(scope, true),
-            cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+            cls: call.cls, fingerprint: call.fingerprint, command: commandText,
           })
           sampledOut = true
         }
@@ -606,7 +631,7 @@ export function createGate(guard: VibeGuard) {
         // 64/52/50 reviews against a cap of 50). A tripped cap falls through to the
         // auto-tier deny block below, which names the reason in the agent's text.
         if (!guard.reflect.reserve(scope)) {
-          guard.telemetry?.event('review-cap', scope, { reason: guard.reflect.unavailableReason(scope) })
+          guard.emit('review-cap', scope, { reason: guard.reflect.unavailableReason(scope) })
         } else {
         // Ownership-based: a parallel call in the same session must not have the
         // in-flight exec replaced under this review (and the delete must not drop
@@ -630,12 +655,13 @@ export function createGate(guard: VibeGuard) {
             // header, not a shared scope slot a concurrent call could swap.
             exec,
           }, call.fingerprint, exec.signal, (u) => { usage = u }, true)
-          guard.telemetry?.event('reviewer-verdict', scope, {
+          guard.emit('reviewer-verdict', scope, {
             verdict: v, latencyMs: Math.round(performance.now() - rvT0),
-            cls: call.cls, fingerprint: call.fingerprint, command: commandText.slice(0, 2000),
+            cls: call.cls, fingerprint: call.fingerprint, command: commandText,
             failed: guard.reflect.peekFailure(scope, call.fingerprint),
             tokens: usage,
           })
+          noteBackstop(guard, scope)
           if (v === 'allow') {
             recordAllowed({
               guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
@@ -770,7 +796,7 @@ export function createAnswerer(guard: VibeGuard) {
     const outcome = userFlow ? await next() : await decideAutoTier(guard, req, scope)
     // Telemetry: the final resolution of every ask — user click (ask tier) or
     // plugin decision (auto tier). Pairs with the gate's `ask` decision row.
-    guard.telemetry?.event('ask-outcome', scope, {
+    guard.emit('ask-outcome', scope, {
       outcome: String(outcome), tool: req.toolName ?? null, callId: req.callId ?? null,
     })
     if (outcome !== 'allowed-once') {
@@ -831,6 +857,7 @@ export function createAnswerer(guard: VibeGuard) {
     // A USER-approved escalate call records the one-shot escalation. Nothing else may.
     if (request.escalate !== undefined && guard.reflect !== null) {
       guard.reflect.addEscalation(scope, request.escalate)
+      guard.emit('escalation-approved', scope, { fingerprint: request.escalate, command: req.reason ?? '' })
       return outcome
     }
 
@@ -842,7 +869,7 @@ export function createAnswerer(guard: VibeGuard) {
       if (rule !== undefined) {
         const wording = guard.userText?.wordingOf(scope, rule.text) ?? rule.text
         guard.rules.confirm(rule.id, scope, wording)
-        guard.telemetry?.event('rule-write', scope, {
+        guard.emit('rule-write', scope, {
           ruleId: rule.id, action: rule.action, target: rule.target, effect: rule.effect,
           ruleScope: rule.scope, sessionId: rule.sessionId, text: rule.text,
         })
@@ -860,7 +887,7 @@ export function createAnswerer(guard: VibeGuard) {
       if (proposal !== undefined) {
         const res = guard.rulesheets.save(proposal)
         if (res.ok) {
-          guard.telemetry?.event('rulesheet-write', scope, {
+          guard.emit('rulesheet-write', scope, {
             allow: res.user.allow.length, deny: res.user.deny.length, environment: res.user.environment.length,
           })
         }
@@ -868,7 +895,11 @@ export function createAnswerer(guard: VibeGuard) {
     }
 
     // A network approval is a domain grant for the session.
-    if (request.host !== null) guard.network.allow(scope, request.host, 'approval')
+    if (request.host !== null) {
+      guard.network.allow(scope, request.host, 'approval')
+      guard.emit('domain-grant', scope, { host: request.host, source: 'approval' },
+        `${CHAT_TAG} domain ${request.host} added to this session's network allowlist (approved).`)
+    }
 
     // A one-shot approval is NOT a grant: `allowed-once` applies only to that
     // request. A persistent grant appears only after N identical prior approvals
@@ -878,6 +909,8 @@ export function createAnswerer(guard: VibeGuard) {
       guard.ledger.grant(request.fingerprint, scope, 'approval')
       // BUG-63: carry the fingerprint so `revoke` can find this grant again.
       guard.capabilities.grant(request.tool, request.capability, scope, 'approval', request.fingerprint)
+      guard.emit('grant-minted', scope, { fingerprint: request.fingerprint, tool: request.tool, capability: request.capability, after: PRIOR_APPROVALS_TO_AUTO },
+        `${CHAT_TAG} after ${PRIOR_APPROVALS_TO_AUTO} identical approvals, a standing grant now lets this exact command run without asking (revoke it from the Vibe Guard tab).`)
     }
 
     return outcome
@@ -1000,7 +1033,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
       // userNamed fast-path below dies silently — action/target stay '' and
       // the call falls through to the reviewer. That is a host-contract break
       // worth seeing, so log it (raw reason, truncated) instead of failing quiet.
-      guard.telemetry?.event('plugin-manager-parse-fail', scope, {
+      guard.emit('plugin-manager-parse-fail', scope, {
         reason: reason.slice(0, 500), tool: req.toolName,
       })
     }
@@ -1056,13 +1089,13 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     // frequency decision. Name it, and log it like the main gate does.
     const backstop = guard.autoReview?.enabled === true ? guard.reflect?.unavailableReason(scope) ?? null : null
     if (backstop !== null) {
-      guard.telemetry?.event('review-cap', scope, { reason: backstop })
+      guard.emit('review-cap', scope, { reason: backstop })
       return reject('deterministic policy', `the auto-approval classifier is off for this session (${backstop}), so this flagged call could not be reviewed`)
     }
     if (guard.autoReview?.enabled === true && guard.reflect !== null) {
-      guard.telemetry?.event('review-sampled-out', scope, {
+      guard.emit('review-sampled-out', scope, {
         reason: guard.reflect.unavailableReason(scope, true),
-        cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: String(command ?? '').slice(0, 2000),
+        cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: String(command ?? ''),
       })
       return reject('auto-approval classifier', `the auto-approval classifier skipped this call (${guard.reflect.unavailableReason(scope, true)}), so this flagged call was not reviewed`)
     }
@@ -1073,7 +1106,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // is a check-time budget, so concurrent escalations cannot overshoot it.
   if (!guard.reflect.reserve(scope)) {
     const off = guard.reflect.unavailableReason(scope)
-    guard.telemetry?.event('review-cap', scope, { reason: off })
+    guard.emit('review-cap', scope, { reason: off })
     return reject('deterministic policy', `the auto-approval classifier is off for this session (${off ?? 'no reviewer is available'}), so this flagged call could not be reviewed`)
   }
 
@@ -1102,13 +1135,14 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   } finally {
     if (ownsExec) guard.execByScope.delete(scope)
   }
-  guard.telemetry?.event('reviewer-verdict', scope, {
+  guard.emit('reviewer-verdict', scope, {
     verdict: String(verdict), latencyMs: Math.round(performance.now() - rvT0),
-    cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command.slice(0, 2000),
+    cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: command,
     failed: guard.reflect.peekFailure(scope, verdictFp),
     tokens: usage,
   })
 
+  noteBackstop(guard, scope)
   if (verdict === 'allow') {
     // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
     // rule or escalation. The ledger stays user-sourced. allow() records the
@@ -1129,6 +1163,21 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
  * classifier decided. Replace that text with the classifier's own voice, once.
  */
 export function createDenialRewriter(guard: VibeGuard) {
+  const inner = createDenialRewriterInner(guard)
+  return async function rewriter(exec: any, result: any, next: () => Promise<any>): Promise<any> {
+    const decision = await inner(exec, result, next)
+    // Out-of-band notices (tier, rulesheet, grants, …): appended to the next tool
+    // result of the session, marker last — the agent and the user both see them.
+    const notices = guard.takeNotices(exec?.agent?.session?.id)
+    if (notices.length === 0) return decision
+    const lines = notices.map((t) => ({ type: 'text', text: t.startsWith(CHAT_TAG) ? t : `${CHAT_TAG} ${t}` }))
+    if (decision?.kind === 'block') return { ...decision, feedback: [...(decision.feedback ?? []), ...lines] }
+    const parts = decision?.content ?? (Array.isArray(result?.content) ? result.content : [])
+    return { ...(decision ?? { kind: 'accept' }), kind: 'accept', content: [...parts, ...lines] }
+  }
+}
+
+function createDenialRewriterInner(guard: VibeGuard) {
   return async function rewriter(exec: any, result: any, next: () => Promise<any>): Promise<any> {
     const callId = exec?.callId
     if (callId === undefined) return next()
@@ -1215,6 +1264,7 @@ async function fixSandboxHint(guard: VibeGuard, exec: any, result: any, next: ()
   const parts = result?.content
   if (!Array.isArray(parts) || guard.currentTier(sid) !== 'auto'
     || !parts.some((p: any) => typeof p?.text === 'string' && p.text.includes(SANDBOX_PROMPT_PROMISE))) return next()
+  guard.emit('result-rewritten', sid ?? null, { tool: exec?.name, what: 'sandbox denial hint: "the approval prompt asks the user" replaced (auto tier: the classifier decides)' })
   return { kind: 'accept', content: parts.map((p: any) => typeof p?.text === 'string'
     ? { ...p, text: p.text.split(SANDBOX_PROMPT_PROMISE).join(SANDBOX_PROMPT_TRUTH) } : p) }
 }

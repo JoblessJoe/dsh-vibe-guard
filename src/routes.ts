@@ -14,6 +14,9 @@ import type { VibeGuard } from './guard.ts'
 import type { Tier } from './tier.ts'
 import type { RulesheetFile } from './rulesheet-store.ts'
 
+/** Same marker as gate.ts CHAT_TAG (kept literal: gate.ts imports the guard, not the routes). */
+const CHAT_TAG_R = '[vibe-guard]'
+
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
     status,
@@ -124,6 +127,10 @@ export function buildRoutes(
         if (fingerprint === '') return json({ ok: false, code: 'missingFingerprint' }, 400)
         // Revoke is user-sourced only. There is no route that adds a grant.
         const revoked = guard.revoke(fingerprint)
+        const rs = typeof body.session === 'string' && sessionKeyOk(body.session) ? body.session : null
+        guard.emit('revoke', rs, { fingerprint, ok: revoked, via: 'ui' },
+          revoked ? `${CHAT_TAG_R} the user revoked a grant/rule (${fingerprint.slice(0, 60)}) — it no longer applies.` : undefined)
+        if (revoked && rs === null) guard.notifyAll(`${CHAT_TAG_R} the user revoked a grant/rule (${fingerprint.slice(0, 60)}) — it no longer applies.`)
         return json({ ok: revoked, fingerprint })
       },
     },
@@ -146,7 +153,9 @@ export function buildRoutes(
         const from = guard.currentTier(session === 'current' ? undefined : session)
         applyTier(session, tier)
         const view = guard.view(session)
-        guard.telemetry?.event('tier-change', session, { from, to: tier })
+        const tierLine = `${CHAT_TAG_R} the user switched Vibe Guard to the "${tier}" tier${tier === 'ask' ? ' (guard off: flagged calls become real prompts; only secrets, rule writes and deny rules keep their guard)' : ' (a reviewer decides flagged calls; no prompts)'}.`
+        guard.emit('tier-change', session, { from, to: tier, via: 'ui' }, tierLine)
+        if (session === 'current') guard.notifyAll(tierLine)
         return json({ ok: true, mode: view.mode, classes: view.classes })
       },
     },
@@ -177,6 +186,10 @@ export function buildRoutes(
         }
         const empty = pin.provider === undefined && pin.model === undefined && pin.reasoningEffort === undefined
         routeControl.set(session, empty ? null : pin)
+        const routeLine = empty
+          ? `${CHAT_TAG_R} the reviewer model pin was cleared — reviews use the default route.`
+          : `${CHAT_TAG_R} the user pinned the reviewer to ${pin.provider ?? '(session provider)'}/${pin.model ?? '(session model)'}.`
+        guard.emit('review-route-change', session, { pin: empty ? null : pin, via: 'ui' }, routeLine)
         return json({ ok: true, pinned: empty ? null : pin })
       },
     },
@@ -194,6 +207,10 @@ export function buildRoutes(
         const body = await request.json().catch(() => ({})) as Record<string, unknown>
         const res = guard.rulesheets.save(body as Partial<RulesheetFile>)
         if (!res.ok) return json({ ok: false, code: res.code }, 400)
+        guard.emit('rulesheet-edit', null, {
+          allow: res.user.allow, deny: res.user.deny, environment: res.user.environment, via: 'ui',
+        })
+        guard.notifyAll(`${CHAT_TAG_R} the user edited the reviewer rulesheet (${res.user.allow.length} allow, ${res.user.deny.length} deny, ${res.user.environment.length} environment rules) — it applies from the next review.`)
         return json({ ok: true, rulesheet: res.user })
       },
     },

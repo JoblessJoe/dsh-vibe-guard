@@ -1,5 +1,5 @@
 /**
- * Local telemetry sink — OPTIONAL, OFF by default (`config.telemetry.enabled`).
+ * Local telemetry sink — ON by default since 2026-12-29 (`config.telemetry.enabled: false` opts out).
  *
  * Persists every guard decision and the interesting lifecycle events to a local
  * SQLite database so the user can analyze the guard's behaviour after a run:
@@ -30,7 +30,7 @@ import type { Decision } from './audit.ts'
 import { TELEMETRY_DB } from './paths.ts'
 
 export interface TelemetryConfig {
-  /** Master switch. Default false — nothing is written unless the user opts in. */
+  /** Master switch. Default TRUE (full transparency); set false to opt out. */
   enabled?: boolean
   /** Override the DB location. Default `~/.dsh/vibe-guard/telemetry.sqlite`. */
   dbPath?: string
