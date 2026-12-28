@@ -40,6 +40,9 @@ export const CLASS_STRICTNESS: EffectClass[] = [
  * Enforced in Policy.resolve, not by prompt politeness.
  */
 export const RULE_TOOL = 'vibe_guard_rule'
+/** The rulesheet-edit tool: same rule-write class, never auto-allowed. It replaces
+ *  the user's editable rulesheet sections (allow/deny/environment free text). */
+export const RULESHEET_TOOL = 'vibe_guard_rulesheet'
 
 export interface ClassifiedCall {
   /** The tool the call came from. */
@@ -509,8 +512,8 @@ export function classify(
   const paths: string[] = []
   const hosts: string[] = []
 
-  // The rule tool is its own class and can never be auto-allowed.
-  if (tool === RULE_TOOL) cls = 'rule-write'
+  // The rule tools are their own class and can never be auto-allowed.
+  if (tool === RULE_TOOL || tool === RULESHEET_TOOL) cls = 'rule-write'
 
   for (const [pi, part] of parts.entries()) {
     const argv = commandWords(part)

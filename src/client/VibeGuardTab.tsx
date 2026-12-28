@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { Grant, LedgerEntry, Tier, VibeGuardState, VibeGuardView } from './face.ts'
 import { NS } from './locales.ts'
 
-/** Injected face for the tab body: the session store plus the two host actions. */
+/** Injected face for the tab body: the session store plus the host actions. */
 export interface VibeGuardTabInjected {
   hooks: {
     /** Per-session view store, refreshed by the plugin's store. */
@@ -16,6 +16,8 @@ export interface VibeGuardTabInjected {
   }
   /** Revoke one grant through the host (the ledger itself is append-only). */
   revoke: (fingerprint: string) => Promise<boolean>
+  /** Replace the user's editable rulesheet sections through the host. */
+  saveRulesheet: (next: { allow: string[]; deny: string[]; environment: string[] }) => Promise<boolean>
 }
 
 export type VibeGuardTabProps =
@@ -64,13 +66,81 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   )
 }
 
+type RulesheetSections = { allow: string[]; deny: string[]; environment: string[] }
+
+const SECTIONS: Array<{ key: keyof RulesheetSections; label: string }> = [
+  { key: 'allow', label: 'rulesheet.allow' },
+  { key: 'deny', label: 'rulesheet.deny' },
+  { key: 'environment', label: 'rulesheet.environment' },
+]
+
+/**
+ * The editable rulesheet: one textarea per section, one rule per line. Saving
+ * replaces ALL stored user sections at once (the host sanitizes + caps). The
+ * built-in floor is never shown or editable here — it is re-added at review
+ * time by the host.
+ */
+function RulesheetSection({ saved, saveRulesheet, t }: {
+  saved: RulesheetSections
+  saveRulesheet: (next: RulesheetSections) => Promise<boolean>
+  t: VibeGuardTabProps['t']
+}): ReactNode {
+  const [draft, setDraft] = useState<RulesheetSections>({
+    allow: saved.allow.join('\n'),
+    deny: saved.deny.join('\n'),
+    environment: saved.environment.join('\n'),
+  })
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
+
+  const parse = (text: string): string[] => text.split('\n').map(l => l.trim()).filter(l => l !== '')
+
+  const onSave = async (): Promise<void> => {
+    if (status === 'saving') return
+    setStatus('saving')
+    const ok = await saveRulesheet({
+      allow: parse(draft.allow),
+      deny: parse(draft.deny),
+      environment: parse(draft.environment),
+    })
+    setStatus(ok ? 'saved' : 'failed')
+  }
+
+  const isEmpty = saved.allow.length === 0 && saved.deny.length === 0 && saved.environment.length === 0
+
+  return (
+    <Section title={t('section.rulesheet')} hint={t('rulesheet.hint')}>
+      {isEmpty && <p style={S.muted}>{t('rulesheet.empty')}</p>}
+      {SECTIONS.map(({ key, label }) => (
+        <div key={key} style={S.rsBlock}>
+          <label style={S.rsLabel} htmlFor={`vibe-rulesheet-${key}`}>{t(label)}</label>
+          <textarea
+            id={`vibe-rulesheet-${key}`}
+            style={S.rsArea}
+            rows={3}
+            placeholder={t('rulesheet.placeholder')}
+            value={draft[key]}
+            onChange={e => { setDraft(d => ({ ...d, [key]: e.target.value })); setStatus('idle') }}
+          />
+        </div>
+      ))}
+      <div style={S.line}>
+        <button type="button" style={S.saveBtn} disabled={status === 'saving'} onClick={() => { void onSave() }}>
+          {t('rulesheet.save')}
+        </button>
+        {status === 'saved' && <span style={S.meta}>{t('rulesheet.saved')}</span>}
+        {status === 'failed' && <span style={S.errText}>{t('rulesheet.failed')}</span>}
+      </div>
+    </Section>
+  )
+}
+
 /**
  * Render one Session's Vibe Guard page.
  * @param props - the session store, the host actions and localized copy.
  * @returns the class counts and the sections. (Tier switching lives in the
  * chat-box dropdown, not here — the tab is read/revoke only.)
  */
-export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): ReactNode {
+export function VibeGuardTab({ useVibeGuard, revoke, saveRulesheet, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
@@ -173,6 +243,12 @@ export function VibeGuardTab({ useVibeGuard, revoke, t }: VibeGuardTabProps): Re
           </ul>}
       </Section>
 
+      <RulesheetSection
+        saved={view.rulesheet ?? { allow: [], deny: [], environment: [] }}
+        saveRulesheet={saveRulesheet}
+        t={t}
+      />
+
       <Section title={t('section.denyList')}>
         {view.denyList.length === 0
           ? <p style={S.muted}>{t('empty.denyList')}</p>
@@ -250,4 +326,16 @@ const S: Record<string, CSSProperties> = {
     borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 12,
   },
   errText: { color: '#e5484d', fontSize: 12 },
+  rsBlock: { display: 'flex', flexDirection: 'column', gap: 4 },
+  rsLabel: { fontSize: 12, fontWeight: 600, color: 'var(--color-text-secondary, #999)' },
+  rsArea: {
+    width: '100%', boxSizing: 'border-box', resize: 'vertical', fontSize: 12,
+    fontFamily: 'var(--font-mono, monospace)', padding: 6, borderRadius: 6,
+    border: '1px solid var(--color-border, #444)', background: 'transparent',
+    color: 'var(--color-text, inherit)',
+  },
+  saveBtn: {
+    background: 'transparent', color: 'var(--color-text, inherit)', border: '1px solid var(--color-border, #444)',
+    borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 12,
+  },
 }

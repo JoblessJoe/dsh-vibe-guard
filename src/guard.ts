@@ -15,6 +15,7 @@ import { SECRET_PREFIXES, type ClassifiedCall } from './classifier.ts'
 import { isMemoryPath } from './memory.ts'
 import { Audit, type Decision } from './audit.ts'
 import { RuleStore, type Rule } from './rules.ts'
+import { RulesheetStore } from './rulesheet-store.ts'
 import type { UserTextTracker } from './user-text.ts'
 
 /** Tools whose arguments carry a command string. */
@@ -42,6 +43,8 @@ export interface VibeGuardView {
   pending: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; at: number }>
   /** User rules: confirmed ones are authority, proposed ones are only a request. */
   rules: Rule[]
+  /** The user's editable rulesheet sections (stored free-text lines). */
+  rulesheet: { allow: string[]; deny: string[]; environment: string[] }
   ledger: Array<{ id: string; at: number; tool: string; command: string; fingerprint: string; outcome: Outcome; reason: string; provenance: string }>
   decisions: Array<{ id: string; at: number; session: string; tool: string; command: string; fingerprint: string; cls: string; outcome: Outcome; reason: string; provenance: string }>
   revoke(fingerprint: string): boolean
@@ -72,6 +75,14 @@ export class VibeGuard {
    */
   /** User rules. Only a confirmed call writes one; the store is the only writer. */
   readonly rules: RuleStore
+  /**
+   * The user's EDITABLE rulesheet (free-text allow/deny/environment lines,
+   * persisted under ~/.dsh/). Written by the Web UI route and by confirmed
+   * vibe_guard_rulesheet calls; merged over BUILTIN_RULES at review time.
+   */
+  readonly rulesheets: RulesheetStore
+  /** callId → the rulesheet proposal an open vibe_guard_rulesheet call carries. */
+  readonly rulesheetProposalsByCall = new Map<string, { allow: string[]; deny: string[]; environment: string[] }>()
   /** The user's own words, so a rule's text is the user's wording, not the paraphrase. */
   readonly userText: UserTextTracker | null
   /**
@@ -99,7 +110,7 @@ export class VibeGuard {
   sessionById: ((sessionId: string) => { header?: { parentSession?: string } } | undefined) | null = null
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
-  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string }>()
+  readonly requestsByCall = new Map<string, { tool: string; capability: Capability; scope: string; host: string | null; fingerprint: string; ruleId?: string; escalate?: string; rulesheet?: boolean }>()
   /** callId → the rule that call proposed, so the confirmed call can be written. */
   readonly rulesByCall = new Map<string, string>()
   /**
@@ -150,8 +161,9 @@ export class VibeGuard {
    */
   sessionRoot: ((sessionId: string) => string | null) | null = null
 
-  constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null) {
+  constructor(table: ClassTable = DEFAULT_TABLE, rules: RuleStore | null = null, userText: UserTextTracker | null = null, rulesheets: RulesheetStore | null = null) {
     this.rules = rules ?? new RuleStore()
+    this.rulesheets = rulesheets ?? new RulesheetStore(null)
     this.userText = userText
     this.policy = new Policy(this.ledger, this.network, this.capabilities, table, this.rules)
   }
@@ -210,6 +222,7 @@ export class VibeGuard {
       capabilityGrants: caps.grants,
       pending: caps.pending,
       rules,
+      rulesheet: this.rulesheets.view(),
       ledger: scope.ledger,
       decisions: this.audit.view(session),
       revoke: (fingerprint: string) => this.revoke(fingerprint),

@@ -12,6 +12,7 @@
 
 import type { VibeGuard } from './guard.ts'
 import type { Tier } from './tier.ts'
+import type { RulesheetFile } from './rulesheet-store.ts'
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -177,6 +178,23 @@ export function buildRoutes(
         const empty = pin.provider === undefined && pin.model === undefined && pin.reasoningEffort === undefined
         routeControl.set(session, empty ? null : pin)
         return json({ ok: true, pinned: empty ? null : pin })
+      },
+    },
+    {
+      // The user's EDITABLE rulesheet (free-text allow/deny/environment lines).
+      // GET reads the stored user sections; POST replaces them. This is a USER
+      // action: the browser route is same-origin fenced, and the agent reaches the
+      // same store only through a confirmed vibe_guard_rulesheet call. The
+      // built-in floor is NOT stored here — it is re-added at review time (BUG-60).
+      path: '/api/dsh-vibe-guard/rulesheet',
+      methods: ['GET', 'POST'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        if (request.method === 'GET') return json({ ok: true, rulesheet: guard.rulesheets.view() })
+        const body = await request.json().catch(() => ({})) as Record<string, unknown>
+        const res = guard.rulesheets.save(body as Partial<RulesheetFile>)
+        if (!res.ok) return json({ ok: false, code: res.code }, 400)
+        return json({ ok: true, rulesheet: res.user })
       },
     },
   ]

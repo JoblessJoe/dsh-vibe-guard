@@ -110,4 +110,26 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     },
   },
+  {
+    name: 'vibe_guard_rulesheet',
+    description: 'Propose an edit to the user\'s editable rulesheet (the standing allow / deny / environment rules the reviewer checks). Each section is a list of one-sentence rules. This tool is classed rule-write: every call is a user confirmation and only a confirmed call writes. The proposal REPLACES the stored sections — pass the FULL new lists, not a delta. The built-in safety floor is separate and is never affected. Only propose this when the user asked for a rule change or stated a preference; never on your own.',
+    parameters: {
+      allow: { type: 'array', items: { type: 'string' }, description: 'The FULL new allow list (standing authorizations). Empty array = no user allow lines.' },
+      deny: { type: 'array', items: { type: 'string' }, description: 'The FULL new deny list (standing refusals).' },
+      environment: { type: 'array', items: { type: 'string' }, description: 'The FULL new environment list (facts about this setup).' },
+      reason: { type: 'string', description: 'Why this change: quote or paraphrase what the user asked for.' },
+    },
+    execute: () => ({}),
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          ok: { type: 'boolean' },
+          rulesheet: { type: 'object' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+    },
+  },
 ]

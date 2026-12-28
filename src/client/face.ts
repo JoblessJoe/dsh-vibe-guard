@@ -97,6 +97,8 @@ export interface VibeGuardView {
   pending: PendingRequest[]
   /** User rules: confirmed ones are authority, proposed ones are only a request. */
   rules: RuleEntry[]
+  /** The user's editable rulesheet sections (stored free-text lines). */
+  rulesheet?: { allow: string[]; deny: string[]; environment: string[] }
   ledger: LedgerEntry[]
   decisions: DecisionEntry[]
 }

@@ -12,7 +12,7 @@
  * @module dsh-vibe-guard/gate
  */
 
-import { classify, resolvePath, RULE_TOOL } from './classifier.ts'
+import { classify, resolvePath, RULE_TOOL, RULESHEET_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
 import { ESCALATE_TOOL } from './reflect.ts'
@@ -244,9 +244,9 @@ export function createGate(guard: VibeGuard) {
 
     const isCommand = COMMAND_TOOLS.has(exec.name)
     const isPath = PATH_TOOLS.has(exec.name)
-    // The rule tool is gated too: its own class is rule-write and can never be
-    // auto-allowed, so a rule proposal always reaches the user.
-    const isRule = exec.name === RULE_TOOL
+    // The rule tools are gated too: their class is rule-write and can never be
+    // auto-allowed, so a rule/rulesheet proposal always reaches the user.
+    const isRule = exec.name === RULE_TOOL || exec.name === RULESHEET_TOOL
     const isEscalate = exec.name === ESCALATE_TOOL
     if (!isCommand && !isPath && !isRule && !isEscalate) return next()
 
@@ -616,7 +616,7 @@ export function createGate(guard: VibeGuard) {
       guard.capabilities.request(exec.name, capability, scope, exec.callId)
       // A rule call records a PROPOSAL while the question is open. It is not
       // authority: only the answerer, on a confirmed call, writes it.
-      if (isRule) {
+      if (exec.name === RULE_TOOL) {
         const ruleScope = String(args.scope ?? 'session') as RuleScope
         const rule = guard.rules.propose({
           action: String(args.action ?? ''),
@@ -634,6 +634,21 @@ export function createGate(guard: VibeGuard) {
         })
         guard.rulesByCall.set(exec.callId, rule.id)
         if (guard.requestsByCall.get(exec.callId) !== undefined) guard.requestsByCall.get(exec.callId)!.ruleId = rule.id
+      }
+      // A rulesheet call records its proposed sections the same way: no authority
+      // until the answerer confirms. Sections are capped where they are read.
+      if (exec.name === RULESHEET_TOOL) {
+        const arr = (v: unknown): string[] => Array.isArray(v)
+          ? v.filter((l): l is string => typeof l === 'string' && l.trim() !== '').map((l) => l.trim())
+          : []
+        guard.rulesheetProposalsByCall.set(exec.callId, {
+          allow: arr(args.allow),
+          deny: arr(args.deny),
+          environment: arr(args.environment),
+        })
+        // Flag the request: a rulesheet write is a user-confirmation flow at
+        // EVERY tier (rule-write is never auto-decided), like a rule proposal.
+        if (guard.requestsByCall.get(exec.callId) !== undefined) guard.requestsByCall.get(exec.callId)!.rulesheet = true
       }
     }
 
@@ -661,7 +676,7 @@ export function createAnswerer(guard: VibeGuard) {
     // else at the `ask` tier also goes to the UI (guard off); at the auto tier it is
     // decided here with ZERO prompts.
     const userFlow = guard.currentTier(scope) !== 'auto'
-      || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined))
+      || (request !== undefined && (request.ruleId !== undefined || request.escalate !== undefined || request.rulesheet === true))
     const outcome = userFlow ? await next() : await decideAutoTier(guard, req, scope)
     // Telemetry: the final resolution of every ask — user click (ask tier) or
     // plugin decision (auto tier). Pairs with the gate's `ask` decision row.
@@ -676,6 +691,7 @@ export function createAnswerer(guard: VibeGuard) {
         guard.requestsByCall.delete(req.callId)
         guard.commandByCall.delete(req.callId)
         guard.rulesByCall.delete(req.callId)
+        guard.rulesheetProposalsByCall.delete(req.callId)
       }
       return outcome
     }
@@ -690,6 +706,7 @@ export function createAnswerer(guard: VibeGuard) {
         guard.requestsByCall.delete(req.callId)
         guard.commandByCall.delete(req.callId)
         guard.rulesByCall.delete(req.callId)
+        guard.rulesheetProposalsByCall.delete(req.callId)
         guard.autoDecisions.delete(req.callId)
       }
       return outcome
@@ -741,6 +758,23 @@ export function createAnswerer(guard: VibeGuard) {
         })
       }
       guard.rulesByCall.delete(req.callId)
+    }
+
+    // A CONFIRMED rulesheet call is the only agent-side path that writes the
+    // editable rulesheet. The proposal was recorded at ask time; the confirmed
+    // call writes it through the store (sanitized, capped). A rejected call
+    // never reaches here.
+    if (request.rulesheet === true && req.callId !== undefined) {
+      const proposal = guard.rulesheetProposalsByCall.get(req.callId)
+      guard.rulesheetProposalsByCall.delete(req.callId)
+      if (proposal !== undefined) {
+        const res = guard.rulesheets.save(proposal)
+        if (res.ok) {
+          guard.telemetry?.event('rulesheet-write', scope, {
+            allow: res.user.allow.length, deny: res.user.deny.length, environment: res.user.environment.length,
+          })
+        }
+      }
     }
 
     // A network approval is a domain grant for the session.

@@ -219,6 +219,28 @@ export function mergedRulesheet(rs: { allow?: string[]; deny?: string[]; environ
   }
 }
 
+/** Dedupe while merging: a user line identical to a built-in stays once. */
+function unique(lines: string[]): string[] {
+  return [...new Set(lines)]
+}
+
+/**
+ * Merge the user's CONFIG rulesheet (profile config + the editable store) over
+ * the built-in floor. The floor is ALWAYS present — neither source can remove
+ * it (BUG-60). Config wins over the store on conflicting lines, so the profile
+ * config stays the escape hatch.
+ */
+export function mergedRulesheetFull(
+  config: { allow?: string[]; deny?: string[]; environment?: string[] } = {},
+  store: { allow?: string[]; deny?: string[]; environment?: string[] } = {},
+): Rulesheet {
+  return {
+    allow: unique([...BUILTIN_RULES.allow, ...(store.allow ?? []), ...(config.allow ?? [])]),
+    deny: unique([...BUILTIN_RULES.deny, ...(store.deny ?? []), ...(config.deny ?? [])]),
+    environment: unique([...BUILTIN_RULES.environment, ...(store.environment ?? []), ...(config.environment ?? [])]),
+  }
+}
+
 export const REVIEW_SYSTEM = `You are the approval reviewer for ONE tool call an AI agent wants to run. A deterministic safety layer flagged it; you decide whether it may proceed WITHOUT bothering the user.
 
 PHILOSOPHY: the agent follows what the user asks. You exist only to stop the agent from doing things the user did NOT want that are also dangerous. When the user's request clearly covers an action — including a risky one like "fix the live bug in prod" — the action is authorized; do not second-guess it. Block only when the call goes beyond the task or is dangerous without a clear user want behind it.
@@ -377,6 +399,13 @@ export class Reflector {
      * review without a restart (the mtime cache makes it cheap).
      */
     public projectRules: ((scope: string) => ProjectRulesSection[]) | null = null,
+    /**
+     * Live rulesheet resolver: when set, the rulesheet is re-merged from the
+     * store AT REVIEW TIME instead of using the constructor snapshot, so a
+     * rulesheet edit (Web UI or a confirmed vibe_guard_rulesheet call) reaches
+     * the next review without a restart. Wired in index.ts.
+     */
+    public rulesheetResolver: (() => Rulesheet) | null = null,
   ) {}
 
   /**
@@ -498,7 +527,21 @@ export class Reflector {
         projectRules = []
       }
     }
-    const withRules = { ...input, rulesheet: input.rulesheet ?? this.rulesheet, ...(projectRules !== undefined ? { projectRules } : {}) }
+    // Live rulesheet: the resolver (set when the store is wired) re-merges at
+    // review time so an edit reaches the next review without a restart. A
+    // throwing resolver falls back to the constructor snapshot — a broken
+    // store read never takes the review down.
+    let rulesheet: Rulesheet
+    if (this.rulesheetResolver !== null) {
+      try {
+        rulesheet = this.rulesheetResolver()
+      } catch {
+        rulesheet = this.rulesheet
+      }
+    } else {
+      rulesheet = this.rulesheet
+    }
+    const withRules = { ...input, rulesheet: input.rulesheet ?? rulesheet, ...(projectRules !== undefined ? { projectRules } : {}) }
     let d: VerdictDetail
     try {
       const raw = await this.review(withRules, signal, onUsage)

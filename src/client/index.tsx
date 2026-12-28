@@ -196,6 +196,17 @@ export function apply(ctx: ClientContext): void {
         return false
       }
     },
+    // The editable rulesheet: POST replaces all stored user sections; a non-2xx
+    // (sanitization reject) resolves to false, never throws.
+    saveRulesheet: async (next: { allow: string[]; deny: string[]; environment: string[] }) => {
+      try {
+        const body = await postJson('rulesheet', next)
+        if (body?.ok === true) await refresh(sessionId, t)
+        return body?.ok === true
+      } catch {
+        return false
+      }
+    },
   })
 
   // C4: one stable catalog loader for every Select instance — rebuilt per inject

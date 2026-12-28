@@ -45,6 +45,7 @@ import type { EffectClass } from './classifier.ts'
 import { dirname } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { RULES_FILE, TIER_FILE } from './paths.ts'
+import { RULESHEET_FILE, RulesheetStore } from './rulesheet-store.ts'
 import { GUIDE_BLOCK_NOTE } from './strings.ts'
 import { CALL_MAP_CAP } from './consts.ts'
 
@@ -133,9 +134,10 @@ export class VibeGuardService extends Service {
     rulesFile: string | null = null,
     isUserText: SourceCheck = () => true,
     userText: UserTextTracker | null = null,
+    rulesheetFile: string | null = null,
   ) {
     super(ctx, 'vibeGuard')
-    this.core = new VibeGuard(table, new RuleStore(rulesFile, isUserText), userText)
+    this.core = new VibeGuard(table, new RuleStore(rulesFile, isUserText), userText, new RulesheetStore(rulesheetFile))
   }
 
   revoke(fingerprint: string): boolean {
@@ -193,7 +195,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
 /** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
-const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
+const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules you can edit yourself: in the Vibe Guard tab, via vibe_guard_rulesheet, or in the profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
 
 /** The auto-tier head: no prompts; a block means rethink, then ask. */
 const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ${GUIDE_BLOCK_NOTE} Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
@@ -203,11 +205,12 @@ const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the s
 const GUIDE_ASK_HEAD = `Vibe Guard ask tier: guard on, NO auto-review — flagged calls become real approval prompts to the user; you may tell them one is coming.
 ` + GUIDE_REST
 
-export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
+export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; rulesheetFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   const rulesFile = config.rulesFile ?? RULES_FILE
+  const rulesheetFile = config.rulesheetFile ?? RULESHEET_FILE
   const userText = new UserTextTracker()
   const service = new VibeGuardService(ctx, config.table ?? DEFAULT_TABLE, rulesFile,
-    (sessionId, text) => userText.isUserText(sessionId, text), userText)
+    (sessionId, text) => userText.isUserText(sessionId, text), userText, rulesheetFile)
   const core = service.core
   // The agent's memory roots: config first, then the known conventions. Writes
   // under any of them are never blocked by the guard (BUG-35). Discovery only
@@ -321,6 +324,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       clearTimeout(timer)
     }
   }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50, rulesheet, autoReviewCfg.sampleRate ?? 1)
+  // LIVE rulesheet: the store is read at review time, so an edit (Web UI or a
+  // confirmed vibe_guard_rulesheet call) reaches the next review without a
+  // restart. Config rules still win over store lines on conflicts; the
+  // built-in floor is always re-added (BUG-60).
+  core.reflect.rulesheetResolver = () => mergedRulesheetFull(autoReviewCfg.rulesheet ?? {}, core.rulesheets.view())
   // PROJECT RULES (TODO 2026-12-26): opt-in. When `autoReview.projectRules` is
   // configured, the reviewer reads the session's rules files at review time —
   // its workspace AGENTS.md plus the configured `files` — so the reviewer lives
@@ -552,6 +560,9 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       if (!rule.confirmed) return { ok: false, code: 'notConfirmed' }
       return { ok: true, rule }
     },
+    // The body runs only after the user confirmed the call: the answerer already
+    // wrote the confirmed proposal through the store. Report the new state.
+    vibe_guard_rulesheet: () => ({ ok: true, rulesheet: core.rulesheets.view() }),
   }
 
   // `tools: false` keeps every hook (gates, tiers, ledger, rules, routes) but
