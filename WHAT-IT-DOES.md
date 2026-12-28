@@ -117,3 +117,10 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   deployment's `additionalWritableRoots` (static sandbox-policy config). A memory dir outside the
   workspace needs the memory roots listed there — or `memoryRoots` config here reports the gap via
   `vibe_guard_status` (`memoryRoots`, `sandboxCoversMemory`).
+
+## Transparency (2026-12-29)
+- **Allowed calls are silent in the chat** but every decision (allow / deny / ask) is written into the dsh session log as an ignorable `plugin:dsh-vibe-guard/decision` record; every state change as `plugin:dsh-vibe-guard/event` (`review` with the reviewer's full prompt and raw answer, `tier-change`, `rulesheet-edit`, `grant-minted`, `domain-grant`, `revoke`, `review-route-change`, `review-backstop-tripped`, `guard-inert`, `sandbox-escalation`, …). Records never reach the model or the chat view.
+- **Out-of-band changes** (tier, rulesheet, grants, route pin, revoke, backstop, inert guard) also add one `[vibe-guard]` line to the session's next tool result, once.
+- **Telemetry is ON by default** (`telemetry.enabled: false` opts out); commands are stored uncut. Local only.
+- Needs a host with `appendPluginRecord`; without it telemetry is the only copy (`trajectory-unavailable` event).
+- Full audit and gap list: `TRANSPARENCY-AUDIT.md`.
