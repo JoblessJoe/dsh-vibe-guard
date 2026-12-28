@@ -193,7 +193,7 @@ export class VibeGuard {
    * command instead of the agent's one-line justification. Capped: oldest entry
    * drops first.
    */
-  readonly commandByCall = new Map<string, { command: string; cls: string; scope: string; fingerprint: string; paths?: string[]; root?: string }>()
+  readonly commandByCall = new Map<string, { command: string; cls: string; scope: string; fingerprint: string; paths?: string[]; root?: string; opaque?: boolean }>()
   /**
    * callId → the auto-tier decision of THIS call (the gate's escalation
    * interception or decideAutoTier), carrying the classifier-voice refusal

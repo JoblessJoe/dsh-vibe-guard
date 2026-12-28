@@ -15,7 +15,7 @@
 import { classify, resolvePath, RULE_TOOL, RULESHEET_TOOL } from './classifier.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from './ledger.ts'
 import { capabilityFor } from './capabilities.ts'
-import { ESCALATE_TOOL } from './reflect.ts'
+import { ESCALATE_TOOL, semKey } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { projectKeyOf } from './rules.ts'
@@ -388,7 +388,7 @@ export function createGate(guard: VibeGuard) {
     if (exec.callId !== undefined) {
       guard.commandByCall.set(exec.callId, {
         command: isCommand ? String(args.command ?? '') : call.summary,
-        cls: call.cls, scope, fingerprint: call.fingerprint, paths: call.paths, root,
+        cls: call.cls, scope, fingerprint: call.fingerprint, paths: call.paths, root, opaque: call.opaque,
       })
       if (guard.commandByCall.size >= CALL_MAP_CAP) {
         const oldest = guard.commandByCall.keys().next()
@@ -571,6 +571,10 @@ export function createGate(guard: VibeGuard) {
     // Soft block: a reviewer verdict may allow it, else the user is asked. No bounce.
     // Peek, don't consume: an `ask` verdict must survive for the dedupe check below
     // (a retry of the same command must not pay for a second review).
+    const sem = semKey(call.cls, call.paths, call.opaque)
+    if (guard.reflect !== null && !isRule && guard.reflect.adoptRefusal(scope, call.fingerprint, sem)) {
+      guard.emit('review-cached', scope, { cls: call.cls, fingerprint: call.fingerprint, command: call.summary })
+    }
     if (guard.reflect !== null && SOFT.has(call.cls) && !isRule) {
       const v = guard.reflect.peekVerdict(scope, call.fingerprint)
       if (v === 'allow') {
@@ -662,6 +666,7 @@ export function createGate(guard: VibeGuard) {
             tokens: usage,
           })
           noteBackstop(guard, scope)
+          guard.reflect.mirrorRefusal(scope, call.fingerprint, sem)
           if (v === 'allow') {
             recordAllowed({
               guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
@@ -1072,8 +1077,12 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // sampled-out / rule-write (NEVER_REVIEWABLE above) all still block, in the
   // deterministic voice, further down.
 
-  // The gate already reviewed this exact call and stored `ask`: block without
-  // paying for a second review.
+  // The gate already reviewed this exact call — or this target in another form —
+  // and stored `ask`: block without paying for a second review.
+  const sem = cmdInfo !== undefined ? semKey(cmdInfo.cls, cmdInfo.paths, cmdInfo.opaque) : null
+  if (fp !== '' && guard.reflect?.adoptRefusal(scope, fp, sem) === true) {
+    guard.emit('review-cached', scope, { cls: cmdInfo?.cls ?? 'exec', fingerprint: fp, command: String(command ?? '') })
+  }
   if (fp !== '' && guard.reflect !== null && guard.reflect.peekVerdict(scope, fp) === 'ask') {
     return reject('auto-approval classifier', classifierHeadHere())
   }
@@ -1143,6 +1152,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   })
 
   noteBackstop(guard, scope)
+  if (fp !== '') guard.reflect.mirrorRefusal(scope, fp, sem)
   if (verdict === 'allow') {
     // Audit-only: a reviewer allow is NEVER a ledger grant and NEVER writes a
     // rule or escalation. The ledger stays user-sourced. allow() records the
@@ -1249,6 +1259,9 @@ export function classifierHead(guard: VibeGuard, scope: string, fp: string): str
     return `the auto-approval classifier ${REVIEWER_FAILURE_HEAD} (${failure}) — a reviewer failure, NOT a verdict on the command; a retry gets a fresh review`
   }
   const why = guard.reflect?.peekReason(scope, fp) ?? null
+  if (guard.reflect?.isCached(scope, fp) === true) {
+    return `the auto-approval classifier ALREADY refused this same action earlier in this session (not re-reviewed${why !== null ? `: ${why}` : ''}) — retrying in another form gets the same answer until the user says otherwise in chat`
+  }
   return why !== null ? `the auto-approval classifier refused it: ${why}` : 'the auto-approval classifier refused it (it gave no reason)'
 }
 

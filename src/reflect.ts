@@ -140,13 +140,13 @@ export type Reviewer = (input: ReviewInput, signal?: AbortSignal, onUsage?: (u: 
 const TTL_MS = 10 * 60 * 1000
 
 /**
- * An `ask` verdict is only a SHORT dedupe, not a lockout (review B1): the same
- * command retried within this window reuses the verdict instead of paying for a
- * second review, but after it a retry gets a fresh review — one refusal must
- * not lock a fingerprint out for ten minutes when the user would have approved
- * on retry. An `allow` stays valid for the full TTL (it is consumable).
+ * An `ask` verdict (a refusal) lives as long as an allow: a retry of the same
+ * action — or the same TARGET in another form, see semKey — reuses it instead
+ * of paying for a second review (2026-12-29: a wrong-workspace session re-reviewed
+ * the same refused edit four times). It is NOT a lockout: a new user message
+ * drops it (invalidateAsks, BUG-69), so the user's "yes" always gets a fresh review.
  */
-const ASK_DEDUPE_MS = 60 * 1000
+const ASK_DEDUPE_MS = TTL_MS
 
 /**
  * Built-in rules the reviewer always sees: a small UNIVERSAL floor, nothing
@@ -357,8 +357,18 @@ function failureCause(e: unknown): string {
   return m.replace(/\s+/g, ' ').trim().slice(0, 120) || 'the reviewer call failed'
 }
 
+/**
+ * Target key for refusals: the same class + resolved paths is the same action
+ * whatever the form (`edit f` vs a python rewrite of f). Null when the call has
+ * no resolvable target (opaque, no paths) — only the exact fingerprint applies.
+ */
+export function semKey(cls: string, paths: readonly string[] | undefined, opaque: boolean | undefined): string | null {
+  if (opaque === true || paths === undefined || paths.length === 0) return null
+  return `sem:${cls}:${[...paths].sort().join('|')}`
+}
+
 export class Reflector {
-  private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null; ttl: number; failed?: string }>()
+  private verdicts = new Map<string, { v: Verdict; at: number; reason: string | null; ttl: number; failed?: string; cached?: boolean }>()
   private escalations = new Map<string, number>()
   /** Consecutive reviewer failures per session (dsh-auto-mode backstop). */
   private failures = new Map<string, number>()
@@ -587,6 +597,29 @@ export class Reflector {
   peekVerdict(scope: string, fp: string): Verdict | undefined {
     const e = this.verdicts.get(this.key(scope, fp))
     return e !== undefined && e.failed === undefined && Date.now() - e.at < e.ttl ? e.v : undefined
+  }
+
+  /** Copy a fresh refusal of `fp` under its target key so another form of the action finds it. */
+  mirrorRefusal(scope: string, fp: string, sem: string | null): void {
+    const e = this.verdicts.get(this.key(scope, fp))
+    if (sem !== null && e !== undefined && e.v === 'ask' && e.failed === undefined && e.cached !== true) {
+      this.verdicts.set(this.key(scope, sem), e)
+    }
+  }
+
+  /** If `fp` has no live verdict but its target was refused in another form, adopt that refusal
+   *  (no review, no slot). True when adopted — the stored entry is flagged `cached`. */
+  adoptRefusal(scope: string, fp: string, sem: string | null): boolean {
+    if (sem === null || this.peekVerdict(scope, fp) !== undefined) return false
+    const e = this.verdicts.get(this.key(scope, sem))
+    if (e === undefined || e.v !== 'ask' || e.failed !== undefined || Date.now() - e.at >= e.ttl) return false
+    this.verdicts.set(this.key(scope, fp), { ...e, cached: true })
+    return true
+  }
+
+  /** True when the stored refusal for `fp` was reused, not freshly reviewed. */
+  isCached(scope: string, fp: string): boolean {
+    return this.verdicts.get(this.key(scope, fp))?.cached === true
   }
 
   /** Why the last review of this exact call produced no verdict (timeout, no route, error), or null. */

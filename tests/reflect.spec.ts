@@ -98,3 +98,21 @@ test('a soft block is blocked in the guard voice, with no bounce', async () => {
   const cmd = 'cp a.txt /tmp/elsewhere/c.txt && git reset --hard'
   assert.equal((await run('bash', { command: cmd })).kind, 'deny')
 })
+
+// --- 2026-12-29: refusals persist and carry across forms of the same target ---
+import { semKey as _semKey } from '../src/reflect.ts'
+test('refusal is reused for the same target in another form, and cleared by a new user message', async () => {
+  let calls = 0
+  const r = new Reflector((async () => { calls += 1; return { v: 'ask', reason: 'outside workspace' } }) as any)
+  const input = { scope: 's1', command: 'edit f', cls: 'outside-workspace', reason: '', userMessages: [] } as any
+  const sem = _semKey('outside-workspace', ['/x/f'], false)
+  assert.equal(await r.justify(input, 'edit:/x/f'), 'ask')
+  r.mirrorRefusal('s1', 'edit:/x/f', sem)
+  assert.equal(r.adoptRefusal('s1', 'bash:python rewrite /x/f', sem), true, 'other form adopts the refusal')
+  assert.equal(r.peekVerdict('s1', 'bash:python rewrite /x/f'), 'ask')
+  assert.equal(r.isCached('s1', 'bash:python rewrite /x/f'), true)
+  assert.equal(calls, 1, 'no second review')
+  assert.equal(_semKey('exec', ['/x/f'], true), null, 'opaque calls never share a target key')
+  r.invalidateAsks('s1')
+  assert.equal(r.adoptRefusal('s1', 'bash:other', sem), false, 'a new user message clears the mirrored refusal too')
+})
