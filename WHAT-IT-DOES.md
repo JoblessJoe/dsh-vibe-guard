@@ -54,11 +54,16 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 - **One floor the reviewer can never override:** your deny rules are never reviewable. Everything else —
   including secrets and calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…) —
   reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54).
-- **The rulesheet (new v0.4.0):** standing `allow` / `deny` / `environment` rules. The reviewer
+- **The rulesheet (new v0.4.0, editable since v0.10.0):** standing `allow` / `deny` / `environment` rules. The reviewer
   checks them FIRST — an allow rule is a standing authorization (you already decided, so it allows
-  without re-litigating), a deny rule a standing refusal. The built-in floor is small and universal
+  without re-litigating), a deny rule a standing refusal. Three ways to edit: the Vibe Guard tab
+  (three textareas), the `vibe_guard_rulesheet` agent tool (a proposal you confirm — class
+  rule-write, never auto-allowed), or the profile config. The built-in floor is small and universal
   (memory writes always allowed — BUG-35, unremovable; user-data purge; own-store/sandbox facts);
   everything personal to your deployment belongs under `autoReview.rulesheet` or in PROJECT RULES.
+- **User-named projects are never blocked (v0.10.0):** reads/writes inside a project the user's own
+  messages name ("pls change the code in project X") pass without review or prompt — negation-checked,
+  generic directory names excluded, deny rules still win.
 - **PROJECT RULES (opt-in):** `autoReview.projectRules` makes the reviewer read the project's own
   rules files — the session workspace's `AGENTS.md` plus any configured `files` — so it judges
   against the SAME rules the agent lives by. Char-capped (default 24 000), read at review time

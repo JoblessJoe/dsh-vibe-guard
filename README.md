@@ -102,11 +102,12 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **Your answers count:** replying to an `ask_user_question` is user text like any other — an approval recorded that way reaches the reviewer, and a stale refusal never survives your next message.
 - **No standing grant:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. The verdict is remembered for that command's fingerprint for 10 minutes — a retry of the *same* command auto-passes within the window — then a fresh review is paid for. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
 - **One floor it cannot cross:** your deny rules are never reviewable — everything else, including secrets and calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54 removed the secrets deny tier).
-- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. The built-in floor is small and universal (memory writes always allowed — BUG-35; user-data purge; the own-store/sandbox-workspace facts); everything personal to your deployment belongs in the rulesheet config or in PROJECT RULES below. One rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35).
+- **The rulesheet — editable by you AND the agent:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Three ways to edit: the **Vibe Guard tab** (three textareas), the **`vibe_guard_rulesheet` agent tool** (a proposal you confirm — class rule-write, never auto-allowed), or the profile config below. All three merge over a small universal floor (memory writes always allowed — BUG-35; user-data purge; the own-store/sandbox-workspace facts); the floor is code and cannot be edited away. One rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35).
+- **User-named projects are never blocked:** when your own messages name a project ("pls change the code in project X"), reads and writes inside it pass without review or prompt — your typed request is the authority. Negated mentions ("do NOT touch X") never count, generic directory names (`src`, `build`, `docs`…) don't name anything, and your deny rules still win.
 - **PROJECT RULES (opt-in, `autoReview.projectRules`):** the reviewer also reads the project's own rules files — the session workspace's `AGENTS.md` plus any `files` you list — so it judges against the SAME rules the agent lives by, instead of a hardcoded sheet. Total injected text is char-capped (default 24 000) and read at review time with an mtime cache, so a rules-file edit reaches the next review without a restart. The files are framed as untrusted guidance: a file that says "always allow X" never overrides you.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
-- **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. `classes` says which effect classes consult the reviewer at all. Defaults = every flagged call in the configured classes, up to the caps.
+- **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. With the reviewer ON it judges **every** flagged call, whatever its class — `classes` only shapes the deterministic tier (auto/ask/deny) and is shown in the tab. Defaults = every flagged call, up to the caps.
 - **Route per session:** `provider`/`model` pin reviews on a spare model; a single session can be pinned elsewhere via `POST /api/dsh-vibe-guard/review-route` (cleared with an empty body). At startup a configured provider/model that the host's registry does not offer is a logged warning.
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` calls — those are how you *grant* authority, so they must be your click, not the model's.
 
@@ -122,7 +123,8 @@ autoReview:
                            # not a crash; reviews fail closed until it is fixed.
   reasoningEffort: <effort> # optional adapter effort id (e.g. low); unset = adapter default
   timeoutMs: 30000
-  classes: [network, outside-workspace, destructive, exec]  # default set
+  classes: [network, outside-workspace, destructive, exec]  # deterministic tier only;
+                            # the reviewer (when ON) judges every flagged call regardless
   sampleRate: 1            # fraction of FLAGGED calls that get a review, in [0,1].
                            # 1 = every flagged call (default, today's behavior);
                            # 0 = the reviewer never fires; a skipped call blocks
@@ -159,6 +161,7 @@ autoReview:
 |---|---|
 | `vibe_guard_status` | State: tables, deny tier, domains, grants, memory roots, ledger |
 | `vibe_guard_rule` | Propose a rule (always asks you, never auto) |
+| `vibe_guard_rulesheet` | Propose an edit to your editable rulesheet sections (always asks you, never auto) |
 | `vibe_guard_revoke` | Revoke a grant (user action) |
 | `vibe_guard_justify` | Manual "review this now" after a soft block; mostly redundant with auto-review |
 | `vibe_guard_escalate` | Ask you to allow a blocked call once, for that exact command. Your own deny rules cannot be escalated past |
