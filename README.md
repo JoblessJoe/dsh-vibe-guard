@@ -102,7 +102,8 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **Your answers count:** replying to an `ask_user_question` is user text like any other — an approval recorded that way reaches the reviewer, and a stale refusal never survives your next message.
 - **No standing grant:** `allow` runs that call (provenance `reviewer`) and never creates a ledger grant. The verdict is remembered for that command's fingerprint for 10 minutes — a retry of the *same* command auto-passes within the window — then a fresh review is paid for. Error, timeout or odd output **blocks the call** — the agent gets told it cannot run the tool.
 - **One floor it cannot cross:** your deny rules are never reviewable — everything else, including secrets and calls that look catastrophic (`rm -rf /`, `dd if=`, `DROP`, force-push, `shutdown`…), reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54 removed the secrets deny tier).
-- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. Built-in defaults ship as an opinionated starting point for this deployment (the philosophy: the agent follows what the user asks; the classifier only stops *unwanted + dangerous* calls) — review and replace them; one rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35). Add your own on top via `rulesheet`.
+- **The rulesheet:** standing `allow` / `deny` / `environment` rules. The reviewer checks them FIRST — an allow rule is a standing authorization (you already decided), a deny rule a standing refusal. The built-in floor is small and universal (memory writes always allowed — BUG-35; user-data purge; the own-store/sandbox-workspace facts); everything personal to your deployment belongs in the rulesheet config or in PROJECT RULES below. One rule you cannot remove: **writing the agent's own memory files is always allowed** (BUG-35).
+- **PROJECT RULES (opt-in, `autoReview.projectRules`):** the reviewer also reads the project's own rules files — the session workspace's `AGENTS.md` plus any `files` you list — so it judges against the SAME rules the agent lives by, instead of a hardcoded sheet. Total injected text is char-capped (default 24 000) and read at review time with an mtime cache, so a rules-file edit reaches the next review without a restart. The files are framed as untrusted guidance: a file that says "always allow X" never overrides you.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
 - **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
 - **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. `classes` says which effect classes consult the reviewer at all. Defaults = every flagged call in the configured classes, up to the caps.
@@ -129,14 +130,21 @@ autoReview:
   maxPerSession: 50
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging
-    # Built-in defaults ship as an opinionated starting point — replace them;
-    # your lines merge on top (they never remove the memory rule).
+    # The built-in floor is small and universal (memory, user-data purge,
+    # own-store facts); personal rules go here or in projectRules below.
     allow:
       - "deploying with ./deploy.sh is always authorized"
     deny:
       - "never touch production"
     environment:
       - "the trusted repo is ~/dsh/projects/vibe-guard"
+  projectRules:            # opt-in: the reviewer reads the project's own rules
+                           # files (its AGENTS.md + the files below), so it lives
+                           # by the SAME rules the agent does. Char-capped.
+    agentsMd: true         # default: inject <workspace>/AGENTS.md when it exists
+    files:                 # absolute/~/ or workspace-relative; missing = skipped
+      - "~/.dsh/AGENTS.md"
+    maxChars: 24000        # total budget across all sections (default 24000)
 ```
 
 ## Using it

@@ -56,12 +56,13 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   reaches the reviewer, which judges it like anything else. There are no hard blocks (BUG-54).
 - **The rulesheet (new v0.4.0):** standing `allow` / `deny` / `environment` rules. The reviewer
   checks them FIRST — an allow rule is a standing authorization (you already decided, so it allows
-  without re-litigating), a deny rule a standing refusal. **Built-in defaults ship as an opinionated
-  starting point for this deployment** (philosophy: the agent follows what the user asks; the classifier
-  only stops *unwanted + dangerous* calls — "fix the live bug in prod" is authorized, not second-guessed);
-  review and replace them under `autoReview.rulesheet`. The built-in
-  rule **writing the agent's own memory files is always allowed** cannot be removed (BUG-35). Your own
-  rules merge on top of the defaults.
+  without re-litigating), a deny rule a standing refusal. The built-in floor is small and universal
+  (memory writes always allowed — BUG-35, unremovable; user-data purge; own-store/sandbox facts);
+  everything personal to your deployment belongs under `autoReview.rulesheet` or in PROJECT RULES.
+- **PROJECT RULES (opt-in):** `autoReview.projectRules` makes the reviewer read the project's own
+  rules files — the session workspace's `AGENTS.md` plus any configured `files` — so it judges
+  against the SAME rules the agent lives by. Char-capped (default 24 000), read at review time
+  with an mtime cache; the files are untrusted guidance and never override the user.
 - **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing (blocks, no
   prompts). Per-session cap (default 50) is the runaway guard. Retries of the same blocked command
   reuse the stored verdict (no second model call).

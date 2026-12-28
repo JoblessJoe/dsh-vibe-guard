@@ -35,6 +35,7 @@ import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
 import { UserTextTracker } from './user-text.ts'
 import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdictDetail, mergedRulesheet, resolveReviewRoute, type ReviewInput } from './reflect.ts'
+import { collectProjectRules, type ProjectRulesConfig } from './project-rules.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
 import { Telemetry, type TelemetryConfig } from './telemetry.ts'
@@ -110,6 +111,15 @@ export interface AutoReviewConfig {
    * present and cannot be removed. Merged with BUILTIN_RULES at review time.
    */
   rulesheet?: { allow?: string[]; deny?: string[]; environment?: string[] }
+  /**
+   * PROJECT RULES (TODO 2026-12-26): inject the project's own rules files — the
+   * session workspace's AGENTS.md plus any `files` listed here — into the
+   * reviewer prompt, so the reviewer judges against the SAME rules the agent
+   * lives by instead of the old hardcoded personal sheet. Opt-in: the resolver
+   * is only installed when this block is present. See project-rules.ts for the
+   * budget and the file selection; the total injected text is char-capped.
+   */
+  projectRules?: ProjectRulesConfig
 }
 
 export class VibeGuardService extends Service {
@@ -183,7 +193,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
 /** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
-const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
+const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules the user edits in their profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
 
 /** The auto-tier head: no prompts; a block means rethink, then ask. */
 const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ${GUIDE_BLOCK_NOTE} Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
@@ -311,6 +321,21 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       clearTimeout(timer)
     }
   }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50, rulesheet, autoReviewCfg.sampleRate ?? 1)
+  // PROJECT RULES (TODO 2026-12-26): opt-in. When `autoReview.projectRules` is
+  // configured, the reviewer reads the session's rules files at review time —
+  // its workspace AGENTS.md plus the configured `files` — so the reviewer lives
+  // by the SAME rules the agent does, instead of the old hardcoded personal
+  // sheet that BUILTIN_RULES carried. The resolver runs inside Reflector.justify
+  // (mtime-cached, char-capped) and `core.sessionRoot` (already set for MED-3)
+  // resolves the workspace root per session. Not configured → no resolver, no
+  // change to the prompt.
+  if (autoReviewCfg.projectRules !== undefined) {
+    const prCfg = autoReviewCfg.projectRules
+    core.reflect.projectRules = (scope) => {
+      const root = core.sessionRoot?.(scope) ?? null
+      return collectProjectRules(prCfg, root)
+    }
+  }
 
   // Route validation (fail-soft): the configured pin must name a real model, or
   // every review fails closed on a typo nobody sees. The host's model registry
