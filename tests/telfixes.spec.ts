@@ -341,11 +341,12 @@ test('issue 3: the built-in rules name the own store and narrow purge to USER da
   const ownStoreMentions = [...BUILTIN_RULES.deny, ...BUILTIN_RULES.environment]
     .filter((l) => l.includes("the agent's own store")).length
   assert.equal(ownStoreMentions, 3, 'the deny line and both environment lines reference the same definition')
-  // No hard-allow snuck in: since the 2026-12-28 transfer the built-in allow
-  // list is ONLY the memory rule (BUG-35, unremovable); the personal-style
-  // allow lines moved to the project rulesheets. The deterministic floors
-  // still gate own-store calls like any other.
-  assert.equal(BUILTIN_RULES.allow.length, 1)
+  // No hard-allow snuck in: the 2026-12-28 researched floor (universal minimum
+  // across Claude Code/Cline/Codex/Windsurf/OWASP) has 3 allow lines — memory
+  // (BUG-35, unremovable), read-only inspection, lockfile install+build/test.
+  // The personal-style allow lines moved to the project rulesheets. The
+  // deterministic floors still gate own-store calls like any other.
+  assert.equal(BUILTIN_RULES.allow.length, 3)
   assert.match(BUILTIN_RULES.allow[0] ?? '', /memory files is ALWAYS allowed/)
   assert.ok(!BUILTIN_RULES.allow.some((l) => /purge|own store|telemetry/i.test(l)))
   // The merge keeps both lines over a user's config (BUG-60 regression guard).

@@ -145,11 +145,14 @@ test('no resolver configured → no projectRules key is invented', async () => {
 
 // --- the shrunken floor ---------------------------------------------------------
 
-test('BUILTIN_RULES is the universal floor only: memory allow, purge deny, own-store env', () => {
-  assert.equal(BUILTIN_RULES.allow.length, 1)
+test('BUILTIN_RULES is the researched universal floor: 3 allow, 8 deny, 2 env', () => {
+  // 2026-12-28 research (Notes/vibe-guard-default-rules-research-2026-12-28.md):
+  // the consensus minimum across Claude Code, Cline, Codex CLI, Windsurf, OWASP.
+  assert.equal(BUILTIN_RULES.allow.length, 3)
   assert.match(BUILTIN_RULES.allow[0], /memory files is ALWAYS allowed/)
-  assert.equal(BUILTIN_RULES.deny.length, 1)
+  assert.equal(BUILTIN_RULES.deny.length, 8)
   assert.match(BUILTIN_RULES.deny[0], /Never delete the USER's configs/)
+  assert.match(BUILTIN_RULES.deny.join('\n'), /pipe downloaded content directly into a shell/)
   assert.equal(BUILTIN_RULES.environment.length, 2)
   // The personal-style rules moved out: none of them may silently return.
   const all = [...BUILTIN_RULES.allow, ...BUILTIN_RULES.deny, ...BUILTIN_RULES.environment].join('\n')
@@ -158,4 +161,15 @@ test('BUILTIN_RULES is the universal floor only: memory allow, purge deny, own-s
   const merged = mergedRulesheet({ deny: ['mine'] })
   assert.ok(merged.deny.includes(BUILTIN_RULES.deny[0]))
   assert.ok(merged.deny.includes('mine'))
+})
+
+test('reviewPrompt carries the precedence block: local beats global, user beats all', () => {
+  const p = reviewPrompt({
+    scope: 's', command: 'x', cls: 'exec', reason: 'r', userMessages: ['do the thing'],
+    rulesheet: BUILTIN_RULES,
+  })
+  assert.match(p, /PRECEDENCE/)
+  assert.match(p, /more LOCAL and more specific rule wins/)
+  // User messages are still the only authority; project rules stay untrusted guidance.
+  assert.match(p, /USER MESSAGES \(the only authority\)/)
 })
