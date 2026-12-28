@@ -98,14 +98,32 @@ export class UserTextTracker {
   private seen = new Map<string, string[]>()
   /** Sessions whose LATEST user message asked for web research. */
   private research = new Set<string>()
+  /** Sessions already replayed from their stored log. */
+  private hydrated = new Set<string>()
+  /** Reads a session's stored events. A restored session's log never fires
+   *  `session/event`, so after a restart the tracker would be empty and the
+   *  reviewer would see "no user request" for a request the user did make. */
+  loader: ((sessionId: string) => UserMessageLike[]) | null = null
+
+  /** Replay a session's stored user messages once. Returns whether it ran now with data. */
+  private ensure(sessionId: string): boolean {
+    if (this.hydrated.has(sessionId)) return false
+    this.hydrated.add(sessionId)
+    let events: UserMessageLike[] = []
+    try { events = this.loader?.(sessionId) ?? [] } catch { /* unreadable log: live-only */ }
+    for (const e of events) this.add(sessionId, e)
+    return events.length > 0
+  }
 
   /** The user's last few typed messages: the reviewer's only authority. */
   recent(sessionId: string, n = 5): string[] {
+    this.ensure(sessionId)
     return (this.seen.get(sessionId) ?? []).slice(-n)
   }
 
   /** True while the user's latest message asked for web research (a new message resets it). */
   webResearchActive(sessionId: string): boolean {
+    this.ensure(sessionId)
     return this.research.has(sessionId)
   }
 
@@ -117,6 +135,13 @@ export class UserTextTracker {
    *  caller can act on new authority (the gate invalidates stale `ask`
    *  verdicts when it is true). */
   record(sessionId: string, message: UserMessageLike): boolean {
+    // The live event is already in the session log, so a first-time replay
+    // already holds it: don't store it twice.
+    if (this.ensure(sessionId) && (this.seen.get(sessionId)?.length ?? 0) > 0) return true
+    return this.add(sessionId, message)
+  }
+
+  private add(sessionId: string, message: UserMessageLike): boolean {
     const kind = message?.source?.kind
     if (kind === undefined || !USER_SOURCES.has(kind)) return false
     const text = kind === 'user-question-reply' ? questionReplyText(message.content) : textOf(message.content)
@@ -133,6 +158,7 @@ export class UserTextTracker {
 
   /** Whether this exact text came from the user, not from injected content. */
   isUserText(sessionId: string, text: string): boolean {
+    this.ensure(sessionId)
     const list = this.seen.get(sessionId)
     if (list === undefined) return false
     const needle = text.trim()
@@ -142,6 +168,7 @@ export class UserTextTracker {
 
   /** The user's own wording for a rule, when the tracker has it. */
   wordingOf(sessionId: string, text: string): string {
+    this.ensure(sessionId)
     const needle = text.trim()
     const hit = (this.seen.get(sessionId) ?? []).find((entry) => entry.includes(needle))
     return hit ?? needle

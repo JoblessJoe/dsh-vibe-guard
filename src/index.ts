@@ -379,6 +379,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   //    count: `user` (typed) and `user-question-reply` (the answer to an
   //    ask_user_question, BUG-69) — text from a file, a tool result, or a web
   //    page is injected content and is rejected.
+  // After a restart a restored session's log fires no `session/event`; replay it
+  // from the stored log on first read so earlier requests stay visible.
+  userText.loader = (sessionId) => {
+    const s = (ctx as any).sessions?.get?.(sessionId)
+    const evs: any[] = typeof s?.snapshotEvents === 'function' ? s.snapshotEvents() : []
+    return evs.filter((e) => e?.type === 'user/message').map((e) => e.data)
+  }
   ctx.on('session/event', (session: any, event: any) => {
     if (event?.type !== 'user/message') return
     // No session id → nothing to key on: recording under '' would pollute a
