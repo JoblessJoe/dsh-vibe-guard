@@ -39,6 +39,7 @@ import { collectProjectRules, type ProjectRulesConfig } from './project-rules.ts
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
 import { Telemetry, type TelemetryConfig } from './telemetry.ts'
+import { Trajectory, loadAppendRecord } from './trajectory.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier.ts'
@@ -202,7 +203,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
 /** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
-const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules you can edit yourself: in the Vibe Guard tab, via vibe_guard_rulesheet, or in the profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed. Reads and writes inside a project the user NAMED in their own messages ("pls change the code in project X") are never blocked — no review, no prompt.`
+const GUIDE_REST = `The tier can differ per session and can change mid-session: call vibe_guard_status (field "mode") for yours; a "[vibe-guard]" line on a tool result tells you when it changes. The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules you can edit yourself: in the Vibe Guard tab, via vibe_guard_rulesheet, or in the profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed. Reads and writes inside a project the user NAMED in their own messages ("pls change the code in project X") are never blocked — no review, no prompt.`
 
 /** The auto-tier head: no prompts; a block means rethink, then ask. */
 const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ${GUIDE_BLOCK_NOTE} Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.
@@ -251,7 +252,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   } catch { /* no sandbox-policy service (tui/headless): nothing to compare against */ }
   try {
     const saved = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier
-    if (saved === 'auto' || saved === 'ask') core.applyTier(saved)
+    if (saved === 'auto' || saved === 'ask') {
+      core.applyTier(saved)
+      core.notifyAll(`[vibe-guard] Vibe Guard started in the "${saved}" tier (restored from the saved setting).`)
+    }
   } catch { /* no saved tier: default */ }
 
   // The auto-approval reviewer. It fires automatically from the gate at block time
@@ -294,6 +298,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     )
     // Timeout: a hung reviewer route must not stall the tool call. Abort → the
     // stream throws → justify() counts a failure → fail closed to ask.
+    const prompt = reviewPrompt(input)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), reviewTimeoutMs)
     const combined = signal !== undefined && typeof AbortSignal.any === 'function'
@@ -305,7 +310,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         model: route.model,
         ...(route.reasoningEffort !== undefined ? { reasoningEffort: route.reasoningEffort } : {}),
         system: REVIEW_SYSTEM,
-        messages: [{ role: 'user', content: [{ type: 'text', text: reviewPrompt(input) }] }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
         temperature: 0,
         sessionId: input.scope,
         purpose: 'vibe-guard-review',
@@ -322,8 +327,20 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
             total: u.totalTokens ?? u.inputTokens + u.outputTokens,
             cacheRead: u.cacheReadTokens ?? null })
       const text = asm.blocks().filter((b: any) => b.type === 'text').map((b: any) => b.text).join('')
-      return parseVerdictDetail(text)
+      const detail = parseVerdictDetail(text)
+      // Full transparency: the exact prompt the reviewer saw and its raw answer.
+      core.emit('review', input.scope, {
+        provider: route.provider ?? null, model: route.model ?? null,
+        tokens: u === undefined ? null : { input: u.inputTokens, output: u.outputTokens },
+        command: input.command, cls: input.cls, system: REVIEW_SYSTEM, prompt, answer: text,
+        verdict: typeof detail === 'string' ? detail : detail.v,
+      })
+      return detail
     } catch (e) {
+      core.emit('review', input.scope, {
+        provider: route.provider ?? null, model: route.model ?? null,
+        command: input.command, cls: input.cls, prompt, error: String(e),
+      })
       // Our own timeout, not a caller cancel: say so, instead of a bare AbortError.
       if (controller.signal.aborted && signal?.aborted !== true) throw new Error(`the review timed out after ${Math.round(reviewTimeoutMs / 1000)}s`)
       throw e
@@ -375,6 +392,21 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     }
   } catch { /* no llm service (tui/headless) */ }
 
+  // Trajectory sink: every decision and event is ALSO written into the dsh
+  // session log as an ignorable plugin record (trajectory.ts). Always on — it is
+  // part of the plugin being transparent, not an opt-in. Fail-soft: a host
+  // without appendPluginRecord keeps telemetry as the only copy.
+  const trajectory = new Trajectory(
+    (sessionId) => { try { return (ctx as any).sessions?.get?.(sessionId) } catch { return undefined } },
+    null,
+    (m) => { const l = (ctx as any).logger; if (typeof l?.warn === 'function') l.warn(m); else console.warn(m) },
+  )
+  core.trajectory = trajectory
+  void loadAppendRecord().then((fn) => {
+    trajectory.bind(fn)
+    if (fn === null) core.emit('trajectory-unavailable', null, { reason: 'host has no appendPluginRecord' })
+  })
+
   // 0. The user's own words, as they enter the Session log. User-sourced kinds
   //    count: `user` (typed) and `user-question-reply` (the answer to an
   //    ask_user_question, BUG-69) — text from a file, a tool result, or a web
@@ -388,6 +420,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     const sessionId = typeof session?.id === 'string' ? session.id : ''
     if (sessionId === '') return
     const stored = userText.record(sessionId, event.data)
+    core.touchSession(sessionId) // global notices (rulesheet edits, …) count from here on
     // BUG-69: a new user message — including an answer to a question the agent
     // asked — can authorize a call an earlier review refused. Drop the cached
     // `ask` verdicts so a retry gets a fresh review with the new authority
@@ -583,16 +616,15 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     }
   }
 
-  // Local telemetry (opt-in, default OFF): persist every decision and lifecycle
+  // Local telemetry (ON by default since 2026-12-29; `telemetry.enabled: false` opts out): persist every decision and lifecycle
   // event to a local SQLite DB for later analysis. Nothing is uploaded; the DB
   // stays on this machine and is never part of the published package. Set up
   // LAST so the startup event sees the final tier and auto-review config.
   // Registered as an effect so the SQLite handle is closed on plugin unload —
   // an open handle keeps the process alive and leaks per hot-swap (review B10).
-  if (config.telemetry?.enabled === true) {
+  if (config.telemetry?.enabled !== false) {
     ctx.effect(() => {
       core.telemetry = new Telemetry(config.telemetry?.dbPath, config.telemetry?.retentionDays)
-      core.audit.sink = (d) => core.telemetry?.decision(d)
       core.telemetry.event('startup', null, {
         dbPath: core.telemetry.dbPath,
         tier: core.currentTier(),
@@ -602,7 +634,6 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         tools: config.tools !== false,
       })
       return () => {
-        core.audit.sink = null
         core.telemetry?.close()
         core.telemetry = null
       }
