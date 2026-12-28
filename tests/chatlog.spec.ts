@@ -1,5 +1,5 @@
 /**
- * Chat-log feedback (Jo, 2026-12-26): every call the guard DECIDED (reviewer
+ * Chat-log feedback (2026-12-26): every call the guard DECIDED (reviewer
  * allow, user-instruction allow, or block) carries one small deterministic
  * `[vibe-guard] ...` line in its tool result — the agent AND the user see what
  * happened. Plain unflagged calls pass through untouched, and nothing leaks
@@ -16,7 +16,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 
-const PIPELINE_MOD = '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const PIPELINE_MOD = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/core/tools/lib/pipeline.js'
 const HAVE_PIPELINE = existsSync(PIPELINE_MOD)
 const { ToolExecutionPipeline } = HAVE_PIPELINE
   ? await import(PIPELINE_MOD)
@@ -27,7 +27,7 @@ import { createGate, createAnswerer, createDenialRewriter, CHAT_TAG } from '../s
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive', 'exec', 'secrets']
 
 /** A registered fake tool: the body returns `{}` and renders one text block. */

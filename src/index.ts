@@ -48,7 +48,8 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { RULES_FILE, TIER_FILE } from './paths.ts'
 import { RULESHEET_FILE, RulesheetStore } from './rulesheet-store.ts'
 import { GUIDE_BLOCK_NOTE } from './strings.ts'
-import { CALL_MAP_CAP } from './consts.ts'
+import { CALL_MAP_CAP, setCapped } from './consts.ts'
+import { logWarn, logError, setLogSink, logCounts } from './log.ts'
 
 /**
  * Auto-approval reviewer config. The reviewer is a separate model call that fires
@@ -94,7 +95,7 @@ export interface AutoReviewConfig {
   timeoutMs?: number
   /**
    * Which effect classes consult the reviewer. INFORMATIONAL since 2026-12-28
-   * (Jo): with the reviewer ON it judges EVERY flagged call, not just these —
+   * (2026-12-28): with the reviewer ON it judges EVERY flagged call, not just these —
    * "call them more often; they make better project-scoped decisions than hard
    * coded rules". The knob still shapes the deterministic tier (auto/ask/deny)
    * and is shown in the tab, but no longer hard-blocks anything itself.
@@ -109,7 +110,7 @@ export interface AutoReviewConfig {
    * `enabled: false`, kept on the frequency axis).
    */
   sampleRate?: number
-  /** Runaway guard: max auto-reviews per session. Default 50. */
+  /** Runaway guard: max auto-reviews per session. Default 200 (every flagged call is reviewed, so 50 was reachable in one long session). */
   maxPerSession?: number
   /** Consecutive reviewer failures after which the session stops auto-reviewing. Default 3. */
   maxConsecutiveFailures?: number
@@ -188,7 +189,7 @@ export class VibeGuardService extends Service {
   }
 
   private persistTier(tier: Tier): void {
-    try { mkdirSync(dirname(TIER_FILE), { recursive: true }); writeFileSync(TIER_FILE, JSON.stringify({ tier })) } catch { /* best effort */ }
+    try { mkdirSync(dirname(TIER_FILE), { recursive: true, mode: 0o700 }); writeFileSync(TIER_FILE, JSON.stringify({ tier }), { mode: 0o600 }) } catch (e) { logWarn('tier', `could not persist the tier to ${TIER_FILE} — a restart will fall back to the default`, e) }
   }
 }
 
@@ -214,6 +215,13 @@ const GUIDE_ASK_HEAD = `Vibe Guard ask tier: guard on, NO auto-review — flagge
 ` + GUIDE_REST
 
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; rulesheetFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
+  // Fail-soft errors go to the host logger with a stable `[vibe-guard] component:` prefix.
+  setLogSink((level, line) => {
+    const l = (ctx as any).logger
+    const fn = level === 'error' ? l?.error : l?.warn
+    if (typeof fn === 'function') fn.call(l, line)
+    else (level === 'error' ? console.error : console.warn)(line)
+  })
   const rulesFile = config.rulesFile ?? RULES_FILE
   const rulesheetFile = config.rulesheetFile ?? RULESHEET_FILE
   const userText = new UserTextTracker()
@@ -256,7 +264,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       core.applyTier(saved)
       core.notifyAll(`[vibe-guard] Vibe Guard started in the "${saved}" tier (restored from the saved setting).`)
     }
-  } catch { /* no saved tier: default */ }
+  } catch (e) {
+    // A missing file is the normal first run; anything else (torn JSON, permissions) is worth a line.
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') logWarn('tier', `could not read the saved tier from ${TIER_FILE} — using the default`, e)
+  }
 
   // The auto-approval reviewer. It fires automatically from the gate at block time
   // (gate.ts), on the session's own model route unless a dedicated one is configured.
@@ -347,7 +358,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     } finally {
       clearTimeout(timer)
     }
-  }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 50, rulesheet, autoReviewCfg.sampleRate ?? 1)
+  }, autoReviewCfg.maxConsecutiveFailures ?? 3, autoReviewCfg.maxPerSession ?? 200, rulesheet, autoReviewCfg.sampleRate ?? 1)
   // LIVE rulesheet: the store is read at review time, so an edit (Web UI or a
   // confirmed vibe_guard_rulesheet call) reaches the next review without a
   // restart. Config rules still win over store lines on conflicts; the
@@ -361,11 +372,26 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // (mtime-cached, char-capped) and `core.sessionRoot` (already set for MED-3)
   // resolves the workspace root per session. Not configured → no resolver, no
   // change to the prompt.
+  const pinnedProjectRules = new Map<string, ReturnType<typeof collectProjectRules>>()
+  let pinProjectRules: (scope: string) => void = () => {}
   if (autoReviewCfg.projectRules !== undefined) {
     const prCfg = autoReviewCfg.projectRules
+    // PINNED per session: the agent can edit the workspace's AGENTS.md (workspace-write),
+    // so a live read would let it write its own pre-approvals and then ask the reviewer.
+    // The rules are snapshotted when the session's FIRST user message arrives (before
+    // the agent has acted) and that snapshot is used for the whole session; a
+    // user edit applies from the next session.
     core.reflect.projectRules = (scope) => {
-      const root = core.sessionRoot?.(scope) ?? null
-      return collectProjectRules(prCfg, root)
+      const hit = pinnedProjectRules.get(scope)
+      if (hit !== undefined) return hit
+      const rules = collectProjectRules(prCfg, core.sessionRoot?.(scope) ?? null)
+      setCapped(pinnedProjectRules, scope, rules)
+      return rules
+    }
+    pinProjectRules = (scope) => {
+      if (pinnedProjectRules.has(scope)) return
+      try { setCapped(pinnedProjectRules, scope, collectProjectRules(prCfg, core.sessionRoot?.(scope) ?? null)) }
+      catch (e) { logWarn('project-rules', `could not read the project rules for session ${scope}`, e) }
     }
   }
 
@@ -413,6 +439,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   //    page is injected content and is rejected.
   // After a restart a restored session's log fires no `session/event`; replay it
   // from the stored log on first read so earlier requests stay visible.
+  const telemetryNoted = new Map<string, boolean>()
   userText.loader = (sessionId) => {
     const s = (ctx as any).sessions?.get?.(sessionId)
     const evs: any[] = typeof s?.snapshotEvents === 'function' ? s.snapshotEvents() : []
@@ -428,6 +455,12 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     if (sessionId === '') return
     const stored = userText.record(sessionId, event.data)
     core.touchSession(sessionId) // global notices (rulesheet edits, …) count from here on
+    pinProjectRules(sessionId)
+    // Telemetry is ON by default and stores commands: say so, once per session, in the chat.
+    if (core.telemetry !== null && !telemetryNoted.has(sessionId)) {
+      setCapped(telemetryNoted, sessionId, true)
+      core.notify(sessionId, `[vibe-guard] telemetry is on: every guard decision (commands with obvious secrets masked) is stored locally in ${core.telemetry.dbPath} for ${config.telemetry?.retentionDays ?? 30} days. Nothing is uploaded; set telemetry.enabled: false to turn it off.`)
+    }
     // BUG-69: a new user message — including an answer to a question the agent
     // asked — can authorize a call an earlier review refused. Drop the cached
     // `ask` verdicts so a retry gets a fresh review with the new authority
@@ -441,9 +474,9 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       const sp = (ctx as any).sandboxPolicy
       const session = (ctx as any).sessions?.get?.(sessionId)
       return ((session ? sp.overrideOf(session) : null) ?? sp.defaultMode) === 'workspace-write'
-    } catch { return true }
+    } catch (e) { logWarn('host-sandbox', 'could not read the session sandbox mode — assuming workspace-write (guard stays on)', e); return true }
   }
-  // Subagent lineage (Jo, 2026-12-17): the gate walks `header.parentSession`
+  // Subagent lineage (2026-12-17): the gate walks `header.parentSession`
   // up to the closest ancestor that has user messages, so a subagent's blocked
   // call is reviewed against the user's actual task instead of being judged
   // blind ("no user request is visible" — 14 false blocks in one week).
@@ -539,6 +572,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
             try {
               return await route.handle(request)
             } catch (error) {
+              logError('route', `${route.path} failed`, error)
               return new Response(JSON.stringify({ ok: false, code: 'internalError', error: String(error) }),
                 { status: 500, headers: { 'content-type': 'application/json' } })
             }
@@ -581,6 +615,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         sandboxCoversMemory,
         ledgerSize: view.ledger.length,
         decisions: view.decisions.slice(-20),
+        // Where the transparency records went: a nonzero `dropped` means decisions are
+        // in telemetry only (no session / no host API).
+        trajectory: { written: trajectory.written, dropped: trajectory.dropped, droppedNoSession: trajectory.droppedNoSession },
+        telemetry: core.telemetry === null ? null : { path: core.telemetry.dbPath },
+        warnings: logCounts().slice(-10),
       }
     },
     vibe_guard_revoke: (args) => ({

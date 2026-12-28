@@ -1,5 +1,5 @@
 /**
- * Subagent lineage (Jo, 2026-12-17): a subagent session has NO user messages
+ * Subagent lineage (2026-12-17): a subagent session has NO user messages
  * of its own — the user talks to the parent. The reviewer used to see an empty
  * authority list and block task work ("no user request is visible": 14 false
  * blocks in one week of telemetry). The gate now walks `header.parentSession`
@@ -12,13 +12,13 @@ import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ToolExecutionPipeline } from '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, userMessagesFor } from '../src/gate.ts'
 import { Reflector, reviewPrompt, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive']
 
 function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>) {

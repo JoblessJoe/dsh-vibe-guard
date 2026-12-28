@@ -21,6 +21,7 @@
  */
 
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { logWarn, logError } from './log.ts'
 import { dirname } from 'node:path'
 import { CALL_MAP_CAP } from './consts.ts'
 
@@ -86,12 +87,14 @@ export class RuleStore {
       const rows: Array<Rule | { tombstone: true; id: string | null; at: number }> = []
       for (const line of readFileSync(file, 'utf8').split('\n')) {
         if (line.trim() === '') continue
-        try { rows.push(JSON.parse(line) as Rule) } catch { /* a torn line is skipped, never rewritten */ }
+        try { rows.push(JSON.parse(line) as Rule) } catch (e) { logWarn('rules', `skipped an unreadable line in ${file} (never rewritten)`, e) }
       }
       const tombstoned = new Set(rows.filter((r) => (r as { tombstone?: boolean }).tombstone === true)
         .map((r) => (r as { id: string | null }).id))
       this.rules = rows.filter((r) => (r as { tombstone?: boolean }).tombstone !== true && !tombstoned.has((r as Rule).id)) as Rule[]
-    } catch { /* not created yet */ }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') logError('rules', `could not read ${file} — NO saved rules are active (user deny rules included)`, e)
+    }
   }
 
   /** Record a proposal. This is presentation state, not authority.
@@ -134,8 +137,13 @@ export class RuleStore {
 
   private persist(rule: Rule): void {
     if (this.file === null) return
-    mkdirSync(dirname(this.file), { recursive: true })
-    appendFileSync(this.file, `${JSON.stringify(rule)}\n`)
+    try {
+      mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
+      appendFileSync(this.file, `${JSON.stringify(rule)}\n`, { mode: 0o600 })
+    } catch (e) {
+      // The rule stays active for this process but will not survive a restart: say so.
+      logError('rules', `could not save rule ${rule.id} to ${this.file} — it is active now but will be lost on restart`, e)
+    }
   }
 
   /** A confirmed deny rule matching a path or host. Permanent: nothing overrides it.
@@ -185,10 +193,14 @@ export class RuleStore {
     if (rule === undefined) return false
     this.rules = this.rules.filter((r) => r.id !== id)
     if (this.file !== null) {
-      mkdirSync(dirname(this.file), { recursive: true })
-      // A tombstone line keeps the file append-only: nothing is edited in place,
-      // and the live view is rebuilt from the tombstones on the next load.
-      appendFileSync(this.file, `${JSON.stringify({ tombstone: true, id, at: Date.now() })}\n`)
+      try {
+        mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
+        // A tombstone line keeps the file append-only: nothing is edited in place,
+        // and the live view is rebuilt from the tombstones on the next load.
+        appendFileSync(this.file, `${JSON.stringify({ tombstone: true, id, at: Date.now() })}\n`, { mode: 0o600 })
+      } catch (e) {
+        logError('rules', `revoked rule ${id} but could not write the tombstone to ${this.file} — it will REAPPEAR after a restart`, e)
+      }
     }
     return true
   }

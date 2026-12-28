@@ -1,7 +1,7 @@
 /**
  * BUG-69: the user's explicit chat approval must reach the reviewer.
  *
- * Jo answered an ask_user_question with "pls you do the drop table"; the retry
+ * The user answered an ask_user_question with "pls you do the drop table"; the retry
  * of the DROP TABLE was still blocked because (1) the answer arrives as a
  * `user/message` with source.kind `user-question-reply`, which the tracker
  * dropped (only `user` counted), so the reviewer saw the bare command with no
@@ -14,13 +14,13 @@ import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ToolExecutionPipeline } from '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive']
 
 function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>) {
@@ -133,7 +133,7 @@ test('after the user answers via ask_user_question, the retry is re-reviewed and
   assert.equal(out1.kind, 'post-result', 'first attempt: reviewer refused')
   assert.match(textOf(out1.result), /Blocked by Vibe Guard/)
 
-  // Jo answers the agent's question in the chat — the harness relays it as a
+  // The user answers the agent's question in the chat — the harness relays it as a
   // user-question-reply message; the plugin wires invalidation on every
   // recorded user message (index.ts session/event handler).
   assert.equal(h.userText.record('s1', { source: { kind: 'user-question-reply' }, content: QUESTION_REPLY }), true)

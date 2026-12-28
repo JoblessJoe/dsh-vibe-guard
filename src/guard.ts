@@ -18,7 +18,8 @@ import { RuleStore, type Rule } from './rules.ts'
 import { RulesheetStore } from './rulesheet-store.ts'
 import type { UserTextTracker } from './user-text.ts'
 import type { Trajectory } from './trajectory.ts'
-import { CALL_MAP_CAP } from './consts.ts'
+import { CALL_MAP_CAP, setCapped } from './consts.ts'
+import { logWarn } from './log.ts'
 
 /** Tools whose arguments carry a command string. */
 export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
@@ -93,8 +94,17 @@ export class VibeGuard {
    * session's next tool result (use for changes the agent must know about).
    */
   emit(kind: string, scope: string | null, detail: Record<string, unknown> = {}, notice?: string): void {
-    try { this.telemetry?.event(kind, scope, detail) } catch { /* fail-safe */ }
-    try { this.trajectory?.record('event', scope, { kind, ...detail }) } catch { /* fail-safe */ }
+    try { this.telemetry?.event(kind, scope, detail) } catch (e) { logWarn('telemetry', `event "${kind}" failed`, e) }
+    try {
+      if (scope === null || scope === '' || scope === 'current') {
+        // Session-less (UI rulesheet edit, startup, a tier pick before a session exists):
+        // no single session log owns it, so write it into the most recent sessions that
+        // are listening for global notices — otherwise it exists in telemetry only.
+        const targets = [...this.seenGlobal.keys()].slice(-20)
+        if (targets.length === 0) this.trajectory?.record('event', null, { kind, ...detail, global: true })
+        for (const t of targets) this.trajectory?.record('event', t, { kind, ...detail, global: true })
+      } else this.trajectory?.record('event', scope, { kind, ...detail })
+    } catch (e) { logWarn('trajectory', `event "${kind}" failed`, e) }
     if (notice !== undefined && scope !== null && scope !== '' && scope !== 'current') this.notify(scope, notice)
   }
 
@@ -179,7 +189,7 @@ export class VibeGuard {
   readonly execByScope = new Map<string, any>()
   /** True while the host sandbox is the Vibe Guard preset (workspace-write). Any other pick (full access, read-only) is the user's own, so the guard stands down. */
   hostIsPreset: (sessionId: string) => boolean = () => true
-  /** Session lookup by id, for following subagent lineage to the parent's user messages (Jo, 2026-12-17). Unset = no lineage walk. */
+  /** Session lookup by id, for following subagent lineage to the parent's user messages (2026-12-17). Unset = no lineage walk. */
   sessionById: ((sessionId: string) => { header?: { parentSession?: string } } | undefined) | null = null
   readonly policy: Policy
   /** callId → the open request, so the answerer can map a decision back to the exact parsed command, capability and host. */
@@ -242,8 +252,8 @@ export class VibeGuard {
     // ONE choke point for every decision (allow, deny, ask): telemetry row +
     // trajectory record. Both are read lazily so they can be attached later.
     this.audit.sink = (d) => {
-      try { this.telemetry?.decision(d) } catch { /* fail-safe */ }
-      try { this.trajectory?.record('decision', d.session, { ...d }) } catch { /* fail-safe */ }
+      try { this.telemetry?.decision(d) } catch (e) { logWarn('telemetry', 'decision write failed', e) }
+      try { this.trajectory?.record('decision', d.session, { ...d }) } catch (e) { logWarn('trajectory', 'decision record failed', e) }
     }
   }
 
@@ -335,7 +345,7 @@ export class VibeGuard {
       this.tiers.clear()
       this.defaultTier = tier
     } else {
-      this.tiers.set(sessionId, tier)
+      setCapped(this.tiers, sessionId, tier)
     }
     return this.view(sessionId ?? 'current')
   }

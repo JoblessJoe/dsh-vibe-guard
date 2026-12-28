@@ -146,7 +146,7 @@ test('no resolver configured → no projectRules key is invented', async () => {
 // --- the shrunken floor ---------------------------------------------------------
 
 test('BUILTIN_RULES is the researched universal floor: 3 allow, 8 deny, 2 env', () => {
-  // 2026-12-28 research (Notes/vibe-guard-default-rules-research-2026-12-28.md):
+  // 2026-12-28 research:
   // the consensus minimum across Claude Code, Cline, Codex CLI, Windsurf, OWASP.
   assert.equal(BUILTIN_RULES.allow.length, 3)
   assert.match(BUILTIN_RULES.allow[0], /memory files is ALWAYS allowed/)

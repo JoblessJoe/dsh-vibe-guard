@@ -24,7 +24,7 @@ const { Reflector, parseVerdictDetail, BUILTIN_RULES } = reflect
 const mergedRuleset = reflect.mergedRulesheet
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 const bash = (command: string, callId = 'c1') =>
   ({ name: 'bash', callId, arguments: { command }, agent: { session } })

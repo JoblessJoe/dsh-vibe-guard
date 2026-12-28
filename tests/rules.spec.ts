@@ -18,7 +18,7 @@ import { UserTextTracker } from '../src/user-text.ts'
 import { classify, RULE_TOOL } from '../src/classifier.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 
 /** A rule call, as the pipeline would deliver it. */
@@ -93,7 +93,7 @@ test('a user rule "never read .env" denies even when an allow rule exists for th
   const allowText = 'always allow reading files'
   h.userText.record('s1', userMsg(denyText))
   h.userText.record('s1', userMsg(allowText))
-  await run(h, ruleExec({ action: 'read-only', target: '/home/u/dsh/projects/vibe-guard/.env', effect: 'never-read', text: denyText }), 'allowed-once')
+  await run(h, ruleExec({ action: 'read-only', target: '/home/u/work/vibe-guard/.env', effect: 'never-read', text: denyText }), 'allowed-once')
   await run(h, ruleExec({ action: 'cat .env', effect: 'allow', text: allowText }), 'allowed-once')
 
   const d = await h.gate({ name: 'bash', callId: 'c3', arguments: { command: 'cat .env' }, agent: { session } }, allowNext)
@@ -195,7 +195,7 @@ test('rules survive a restart through the append-only file', async () => {
 test('a project-scoped rule applies across the sessions of the same checkout', () => {
   const h = harness()
   const { store, userText } = h
-  const project = '/home/u/dsh/projects/vibe-guard'
+  const project = '/home/u/work/vibe-guard'
   const denyText = 'never touch secrets-dir'
   userText.record('s1', userMsg(denyText))
   const rule = store.propose({

@@ -25,7 +25,7 @@ import * as reflect from '../src/reflect.ts'
 const { Reflector } = reflect
 import type { ReviewInput } from '../src/reflect.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 const bash = (command: string, callId = 'c1') => ({ name: 'bash', callId, arguments: { command }, agent: { session } })
 const plainGuard = () => new VibeGuard(STRICT_TABLE, null, new UserTextTracker())
@@ -382,7 +382,7 @@ test('MED-4: vibe_guard_justify respects the session cap and the gate scope key'
   const second = await justifyToolCall(g, { command: 'rm -rf ../other', reason: 'more cleanup' }, exec)
   assert.equal(reviewerCalls, 1, 'the second manual justify never reached the reviewer')
   assert.equal(second.verdict, 'refused', 'a tripped cap reads as refused in the auto tier')
-  assert.equal(g.reflect.unavailableReason('s1'), 'the 1-review limit for this session was reached')
+  assert.match(String(g.reflect.unavailableReason('s1')), /^the 1-review limit for this session was reached/)
   // No session id → the gate's key, not the never-used 'current'.
   const anon = await justifyToolCall(g, { command: 'ls', reason: '' }, { agent: {}, signal: undefined })
   assert.equal(anon.verdict, 'refused')

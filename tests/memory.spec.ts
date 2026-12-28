@@ -23,7 +23,7 @@ import { UserTextTracker } from '../src/user-text.ts'
 import { classify } from '../src/classifier.ts'
 import { discoverMemoryRoots, isMemoryPath } from '../src/memory.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 const allowNext = async () => ({ kind: 'allow' })
 

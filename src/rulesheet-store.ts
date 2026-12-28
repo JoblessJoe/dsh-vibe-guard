@@ -14,6 +14,7 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { logWarn, logError } from './log.ts'
 
 /** The persisted rulesheet (JSON). Outside the repo, never published. */
 export const RULESHEET_FILE = join(homedir(), '.dsh', 'vibe-guard-rulesheet.json')
@@ -66,7 +67,10 @@ export class RulesheetStore {
         deny: Array.isArray(parsed.deny) ? parsed.deny.filter((l): l is string => typeof l === 'string') : [],
         environment: Array.isArray(parsed.environment) ? parsed.environment.filter((l): l is string => typeof l === 'string') : [],
       }
-    } catch { /* not created yet, or torn: start empty, never crash the plugin */ }
+    } catch (e) {
+      // Missing = first run. Torn/unreadable = the user's standing rules are NOT active: say so.
+      if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') logWarn('rulesheet', `could not read ${file} — starting with an empty user rulesheet`, e)
+    }
   }
 
   /** A copy of the stored user lines — never the live object. */
@@ -84,14 +88,20 @@ export class RulesheetStore {
       if (!res.ok) return { ok: false, code: res.code }
       cleaned[key] = res.lines
     }
-    this.user = cleaned
     if (this.file !== null) {
-      mkdirSync(dirname(this.file), { recursive: true })
-      // Write-then-rename: a torn write never leaves a half file.
-      const tmp = `${this.file}.tmp`
-      writeFileSync(tmp, `${JSON.stringify(cleaned, null, 2)}\n`)
-      renameSync(tmp, this.file)
+      try {
+        mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
+        // Write-then-rename: a torn write never leaves a half file.
+        const tmp = `${this.file}.tmp`
+        writeFileSync(tmp, `${JSON.stringify(cleaned, null, 2)}\n`, { mode: 0o600 })
+        renameSync(tmp, this.file)
+      } catch (e) {
+        // Do NOT apply an edit the user was told was saved: report the failure instead.
+        logError('rulesheet', `could not save ${this.file}`, e)
+        return { ok: false, code: 'writeFailed' }
+      }
     }
+    this.user = cleaned
     return { ok: true, user: this.view() }
   }
 }

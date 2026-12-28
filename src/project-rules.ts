@@ -21,6 +21,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { logWarn } from './log.ts'
 
 /** One rules file's content, labeled by the path it came from. */
 export interface ProjectRulesSection {
@@ -72,7 +73,9 @@ function readCached(file: string): string | null {
     const text = readFileSync(file, 'utf8')
     cache.set(file, { mtimeMs: st.mtimeMs, text })
     return text
-  } catch {
+  } catch (e) {
+    // A missing file is normal (not every project has one); anything else is not.
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') logWarn('project-rules', `could not read ${file}`, e)
     return null
   }
 }

@@ -9,13 +9,13 @@ import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ToolExecutionPipeline } from '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { Reflector, resolveReviewRoute, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive']
 
 function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>, reflectorOpts?: { maxConsecutiveFailures?: number; maxPerSession?: number; sampleRate?: number }, approvalOutcome = 'unavailable', classes: string[] = CLASSES) {
@@ -73,7 +73,7 @@ test('reviewer allow waves a blocked call through without prompting', async () =
   assert.equal(out.kind, 'dispatch', 'reviewer allow must execute the call')
   assert.equal(seen.length, 1, 'the reviewer was consulted exactly once, at block time')
   assert.equal(seen[0].cls, 'outside-workspace')
-  assert.match(seen[0].command, /\/home\/jo\/other\/x\.ts/, 'the reviewer sees the bare call')
+  assert.match(seen[0].command, /\/home\/u\/other\/x\.ts/, 'the reviewer sees the bare call')
   const entry = h.core.audit.view('s1').find((d) => d.outcome === 'auto')
   assert.equal(entry?.provenance, 'reviewer', 'audit records the reviewer provenance')
   assert.equal(h.core.ledger.size, 0, 'a reviewer verdict never creates a ledger grant')
@@ -294,7 +294,7 @@ test('sampleRate between 0 and 1 reviews a fraction of the flagged calls', async
   }
 })
 
-test('a class outside the configured set still reaches the reviewer (Jo, 2026-12-28)', async () => {
+test('a class outside the configured set still reaches the reviewer (2026-12-28)', async () => {
   let calls = 0
   // `destructive` is in CLASSES; `secrets` is not. The configured classes shape
   // the deterministic tier, but with the reviewer ON it judges every flagged
@@ -316,7 +316,7 @@ test('rule-write stays unreviewable even with the reviewer on', async () => {
 
 const userMsg = (text: string) => ({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 
-test('user-named project: reads/writes inside it are never blocked (Jo, 2026-12-28)', async () => {
+test('user-named project: reads/writes inside it are never blocked (2026-12-28)', async () => {
   let calls = 0
   const h = harness(async () => { calls++; return 'ask' })
   h.core.userText!.record('s1', userMsg('pls change the code in project otherproject'))

@@ -22,13 +22,13 @@ import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ToolExecutionPipeline } from '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer, createDenialRewriter, decideAutoTier } from '../src/gate.ts'
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive', 'exec', 'secrets']
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 
@@ -242,7 +242,7 @@ test('a tripped reviewer backstop is named in the block, not hidden behind "dete
   for (let i = 0; i < 3; i++) await h.run('write', { file_path: `/home/u/other/x${i}.ts`, ...escalate }, `c${i}`)
   const out = await h.run('write', { file_path: '/home/u/other/y.ts', ...escalate }, 'c9')
   const text = textOf(out.result)
-  assert.match(text, /classifier is off for this session \(3 reviewer failures in a row\)/)
+  assert.match(text, /classifier is off for this session \(3 reviewer failures in a row; it retries automatically after 60s\)/)
   assert.doesNotMatch(text, /deterministic policy refused/)
 })
 

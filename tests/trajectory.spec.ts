@@ -1,5 +1,5 @@
 /**
- * Trajectory transparency (Jo, 2026-12-29): allowed calls are SILENT in the chat
+ * Trajectory transparency (2026-12-29): allowed calls are SILENT in the chat
  * but every decision and state change lands in the dsh session log as an
  * ignorable plugin record. Uses the real harness Session + appendPluginRecord
  * when the local checkout exists; skips cleanly otherwise.
@@ -15,12 +15,12 @@ import { createGate, createDenialRewriter, CHAT_TAG } from '../src/gate.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { Trajectory } from '../src/trajectory.ts'
 
-const SESSION_MOD = '$DSH_SRC/packages/core/session/lib/index.js'
+const SESSION_MOD = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/core/session/lib/index.js'
 const HAVE = existsSync(SESSION_MOD)
 const it = HAVE ? test : ((n: string, f: any) => test.skip(n, f))
 const mod: any = HAVE ? await import(SESSION_MOD) : null
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 
 function setup() {
   const real = mod.Session.create(mod.SessionId('s1'))

@@ -19,7 +19,7 @@ import { existsSync } from 'node:fs'
 
 // The REAL dsh tools pipeline lives in the harness checkout, not in a published
 // package — on a machine without it, these tests skip instead of failing the suite.
-const PIPELINE_MOD = '$DSH_SRC/packages/core/tools/lib/pipeline.js'
+const PIPELINE_MOD = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/core/tools/lib/pipeline.js'
 const HAVE_PIPELINE = existsSync(PIPELINE_MOD)
 const { ToolExecutionPipeline } = HAVE_PIPELINE
   ? await import(PIPELINE_MOD)
@@ -29,7 +29,7 @@ import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 
 function harness(approvalOutcome = 'unavailable', userText: UserTextTracker | null = null) {
   const core = new VibeGuard(STRICT_TABLE, null, userText ?? undefined)

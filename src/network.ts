@@ -11,6 +11,7 @@
 
 import { normalizeHost } from './classifier.ts'
 import { NETWORK_ALTERNATIVES } from './strings.ts'
+import { setCapped } from './consts.ts'
 
 export interface DomainGrant {
   domain: string
@@ -30,7 +31,7 @@ export class NetworkGate {
   allow(session: string, host: string, source: 'user' | 'approval'): DomainGrant {
     const domain = normalizeHost(host)
     const per = this.allowlist.get(session) ?? new Map<string, DomainGrant>()
-    this.allowlist.set(session, per)
+    setCapped(this.allowlist, session, per)
     const grant = { domain, grantedAt: Date.now(), source }
     per.set(domain, grant)
     return grant

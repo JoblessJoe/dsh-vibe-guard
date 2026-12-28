@@ -28,6 +28,8 @@ import { dirname } from 'node:path'
 import { createRequire } from 'node:module'
 import type { Decision } from './audit.ts'
 import { TELEMETRY_DB } from './paths.ts'
+import { redactText, redactValue } from './redact.ts'
+import { logWarn } from './log.ts'
 
 export interface TelemetryConfig {
   /** Master switch. Default TRUE (full transparency); set false to opt out. */
@@ -61,15 +63,15 @@ export class Telemetry {
   readonly dbPath: string
   private db: any = null
   private dead = false
-  private warned = false
 
   constructor(dbPath?: string, retentionDays: number = DEFAULT_RETENTION_DAYS) {
     this.dbPath = dbPath ?? TELEMETRY_DB
     try {
-      mkdirSync(dirname(this.dbPath), { recursive: true })
+      mkdirSync(dirname(this.dbPath), { recursive: true, mode: 0o700 })
+      try { chmodSync(dirname(this.dbPath), 0o700) } catch (e) { logWarn('telemetry', 'could not restrict the telemetry directory to 0700', e) }
       const DatabaseSync = loadDatabaseSync()
       if (DatabaseSync === null) {
-        this.warnOnce('telemetry: node:sqlite unavailable (needs Node >= 22.5) — telemetry disabled')
+        logWarn('telemetry', 'node:sqlite unavailable (needs Node >= 22.5) — telemetry disabled')
         return
       }
       this.db = new DatabaseSync(this.dbPath)
@@ -113,8 +115,8 @@ export class Telemetry {
       try {
         this.db.exec('DELETE FROM decisions WHERE rowid NOT IN (SELECT MAX(rowid) FROM decisions GROUP BY id)')
         this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_id ON decisions (id)')
-      } catch { /* best effort — the INSERT upsert below still dedupes this process */ }
-      try { chmodSync(this.dbPath, 0o600) } catch { /* best effort */ }
+      } catch (e) { logWarn('telemetry', 'dedupe migration failed (upsert still dedupes this process)', e) }
+      try { chmodSync(this.dbPath, 0o600) } catch (e) { logWarn('telemetry', 'could not chmod the telemetry DB to 0600', e) }
       // B9: the WAL and SHM sidecars carry the same command history and are
       // created on first write — lock them down too, best effort.
       for (const suffix of ['-wal', '-shm']) {
@@ -127,11 +129,11 @@ export class Telemetry {
           const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000
           this.db.prepare('DELETE FROM decisions WHERE at < ?').run(cutoff)
           this.db.prepare('DELETE FROM events WHERE at < ?').run(cutoff)
-        } catch { /* retention is best effort */ }
+        } catch (e) { logWarn('telemetry', 'retention cleanup failed', e) }
       }
-    } catch {
+    } catch (e) {
       this.dead = true
-      this.warnOnce(`telemetry: could not open ${this.dbPath} — telemetry disabled`)
+      logWarn('telemetry', `could not open ${this.dbPath} — telemetry disabled`, e)
     }
   }
 
@@ -152,12 +154,12 @@ export class Telemetry {
                     command = excluded.command, fingerprint = excluded.fingerprint,
                     cls = excluded.cls, outcome = excluded.outcome, reason = excluded.reason,
                     provenance = excluded.provenance, latency_ms = excluded.latency_ms`)
-        .run(d.id, d.at, d.session ?? null, d.tool ?? null, d.command ?? null, d.fingerprint ?? null,
-          d.cls ?? null, d.outcome, d.reason ?? null, d.provenance ?? null,
+        .run(d.id, d.at, d.session ?? null, d.tool ?? null, d.command == null ? null : redactText(d.command), d.fingerprint == null ? null : redactText(d.fingerprint),
+          d.cls ?? null, d.outcome, d.reason == null ? null : redactText(d.reason), d.provenance ?? null,
           typeof d.latencyMs === 'number' ? Math.round(d.latencyMs) : null)
-    } catch {
+    } catch (e) {
       // B9: one bad row must not kill the sink for the whole process — skip it.
-      this.warnOnce('telemetry: decision write failed — that row was skipped')
+      logWarn('telemetry', 'decision write failed — that row was skipped', e)
     }
   }
 
@@ -168,14 +170,14 @@ export class Telemetry {
     // old dead-on-write path) killed the ENTIRE sink. Serialize per event with a
     // fallback; only a failed WRITE disables the sink.
     let serialized: string
-    try { serialized = JSON.stringify(detail) } catch { serialized = String(detail) }
+    try { serialized = JSON.stringify(redactValue(detail)) } catch { serialized = String(detail) }
     try {
       this.db
         .prepare('INSERT INTO events (at, kind, session, detail) VALUES (?, ?, ?, ?)')
         .run(Date.now(), kind, session ?? null, serialized)
-    } catch {
+    } catch (e) {
       this.dead = true
-      this.warnOnce('telemetry: event write failed — telemetry disabled for this process')
+      logWarn('telemetry', 'event write failed — telemetry disabled for this process', e)
     }
   }
 
@@ -188,9 +190,4 @@ export class Telemetry {
     this.dead = true
   }
 
-  private warnOnce(message: string): void {
-    if (this.warned) return
-    this.warned = true
-    try { console.warn(message) } catch { /* nothing left to do */ }
-  }
 }

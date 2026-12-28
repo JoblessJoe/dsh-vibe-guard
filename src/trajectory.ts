@@ -15,6 +15,9 @@
 /** Append function shape: (session, type, data) → seq. */
 export type AppendRecord = (session: unknown, type: string, data: unknown) => unknown
 
+import { redactValue } from './redact.ts'
+import { logWarn, errText } from './log.ts'
+
 export const RECORD_PREFIX = 'plugin:dsh-vibe-guard/'
 
 /**
@@ -27,7 +30,8 @@ export async function loadAppendRecord(): Promise<AppendRecord | null> {
   try {
     const mod = await import('@deepseek-ai/dsh-session') as { appendPluginRecord?: AppendRecord }
     return typeof mod.appendPluginRecord === 'function' ? mod.appendPluginRecord : null
-  } catch {
+  } catch (e) {
+    logWarn('trajectory', 'could not load appendPluginRecord from @deepseek-ai/dsh-session — decisions stay in telemetry only', e)
     return null
   }
 }
@@ -37,6 +41,8 @@ export class Trajectory {
   /** Records written / dropped, for the status tool and tests. */
   written = 0
   dropped = 0
+  /** Why records were dropped (no session / no host API), for the status tool. */
+  droppedNoSession = 0
 
   constructor(
     private readonly sessionOf: (sessionId: string) => unknown,
@@ -51,19 +57,20 @@ export class Trajectory {
   record(kind: string, sessionId: string | null | undefined, data: Record<string, unknown>): boolean {
     if (this.append === null || sessionId === null || sessionId === undefined || sessionId === '') {
       this.dropped++
+      if (this.append !== null) this.droppedNoSession++
       return false
     }
     try {
       const session = this.sessionOf(sessionId)
       if (session === undefined || session === null) { this.dropped++; return false }
-      this.append(session, `${RECORD_PREFIX}${kind}`, data)
+      this.append(session, `${RECORD_PREFIX}${kind}`, redactValue(data))
       this.written++
       return true
     } catch (e) {
       this.dropped++
       if (!this.warned) {
         this.warned = true
-        try { this.warn(`vibe-guard: trajectory record failed (${String(e)}) — decisions stay in telemetry only`) } catch { /* nothing left */ }
+        try { this.warn(`[vibe-guard] trajectory: record write failed (${errText(e)}) — decisions stay in telemetry only`) } catch { /* nothing left */ }
       }
       return false
     }

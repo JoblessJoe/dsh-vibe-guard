@@ -74,7 +74,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'vibe_guard_escalate',
-    description: 'Ask the USER for permission to run a command the deny tier blocked (for example a secrets path). This is always a user prompt; if the user approves, the exact command may run once. A user-written deny rule can never be escalated past.',
+    description: 'Ask the USER for permission to run a command the guard blocked (for example a secrets path). This is always a user prompt; if the user approves, the exact command may run once. A user-written deny rule can never be escalated past.',
     parameters: {
       command: { type: 'string', description: 'The exact blocked command.' },
       reason: { type: 'string', description: 'Why it is needed.' },

@@ -24,3 +24,16 @@ export const GRANT_TTL_MS = 24 * 60 * 60 * 1000
 
 /** How many recent user messages are kept per session (the reviewer's authority window). */
 export const USER_MSG_KEEP = 50
+
+/**
+ * Insert into a per-session map while keeping it bounded: at the cap the OLDEST
+ * key (insertion order) is dropped first, like the gate's per-call maps. A key
+ * that is already present is updated in place and never evicts anything.
+ */
+export function setCapped<K, V>(map: Map<K, V>, key: K, value: V, cap = CALL_MAP_CAP): void {
+  if (!map.has(key) && map.size >= cap) {
+    const oldest = map.keys().next()
+    if (!oldest.done) map.delete(oldest.value)
+  }
+  map.set(key, value)
+}

@@ -22,6 +22,8 @@ export interface LedgerEntry {
   command: string
   /** Normalized command AST + resolved target — the key the N-approvals rule counts on. */
   fingerprint: string
+  /** The session this approval happened in; the tab only shows its own session's entries. */
+  scope?: string
   outcome: Outcome
   reason: string
   provenance: Provenance
@@ -137,7 +139,7 @@ export class TrustLedger {
   view(scope: string): { grants: Grant[]; ledger: LedgerEntry[] } {
     return {
       grants: [...this.grants.values()].filter((g) => g.scope === scope),
-      ledger: this.entries,
+      ledger: this.entries.filter((e) => e.scope === scope),
     }
   }
 

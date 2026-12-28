@@ -20,7 +20,7 @@ import { TrustLedger, PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const resolvePath = (p) => p
 
 function harness(table = STRICT_TABLE) {

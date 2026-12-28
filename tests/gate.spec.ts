@@ -16,7 +16,7 @@ import { createGate, createAnswerer } from '../src/gate.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }
 const exec = (name: string, command: string, callId = 'c1') =>
   ({ name, callId, arguments: { command }, agent: { session } })

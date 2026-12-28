@@ -11,7 +11,7 @@
  */
 import { pathToFileURL } from 'node:url'
 
-const HARNESS_TOOLS = '$DSH_SRC/packages/core/tools/lib/index.js'
+const HARNESS_TOOLS = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/core/tools/lib/index.js'
 
 const mod = await import(pathToFileURL(HARNESS_TOOLS).href)
 const ToolsService = mod.ToolsService

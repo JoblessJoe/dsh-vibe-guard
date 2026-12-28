@@ -22,6 +22,7 @@ import { projectKeyOf } from './rules.ts'
 import { CALL_MAP_CAP } from './consts.ts'
 import { NEGATION_SOURCE, REVIEWER_FAILURE_HEAD, blockedLead } from './strings.ts'
 import { resolve as pathResolve } from 'node:path'
+import { logWarn } from './log.ts'
 
 // The failure-head constant lives in strings.ts (shared with the guide side);
 // re-exported here so existing importers keep working (telfixes.spec).
@@ -36,8 +37,7 @@ export interface GateExec {
 }
 
 /**
- * The user's typed messages for a review, following subagent lineage (Jo,
- * 2026-12-17). A subagent session has NO user messages of its own — the user
+ * The user's typed messages for a review, following subagent lineage (2026-12-17). A subagent session has NO user messages of its own — the user
  * never talks to it — so the reviewer's only authority was the agent's own
  * untrusted claims and it blocked task work ("no user request is visible";
  * 14 false blocks in one week of telemetry). The harness records the creating
@@ -66,7 +66,7 @@ export function userMessagesFor(
     if (messages.length > 0) return { userMessages: messages, taskContext: true }
     try {
       cursor = guard.sessionById?.(parent)
-    } catch { cursor = undefined }
+    } catch (e) { logWarn('gate', `parent session lookup failed (${parent})`, e); cursor = undefined }
   }
   return { userMessages: direct, taskContext: false }
 }
@@ -113,7 +113,7 @@ function userNamed(messages: string[], needle: string): boolean {
 }
 
 /**
- * User-named project (2026-12-28, Jo): "pls change the code in project X" —
+ * User-named project (2026-12-28): "pls change the code in project X" —
  * reads and writes inside a project the user's OWN messages name are never
  * blocked. The user's typed message is the authority (same principle as the
  * plugin_manager fast-path, negation-checked); a user deny rule still wins
@@ -146,7 +146,15 @@ const GENERIC_DIR_NAMES = new Set([
  * covered by the generic list; a match on the literal "/home/u" only fires if
  * the user typed that exact path, which is what they asked for.
  */
-function userNamedProject(guard: VibeGuard, scope: string, paths: string[]): boolean {
+/** System trees a casual word ("nginx", "ssh") must never unlock: no project lives there. */
+const SYSTEM_TREES = /^\/(etc|usr|var|boot|root|bin|sbin|lib|lib32|lib64|sys|proc|dev|run|srv|opt|snap|System|Library|Applications|private)(\/|$)/
+
+export function userNamedProject(guard: VibeGuard, scope: string, paths: string[]): boolean {
+  if (paths.length === 0) return false
+  // A path is only "a project the user named" when it is not system territory and no
+  // component is a dot-directory (~/.ssh, ~/.config, …): one word in a message must not
+  // authorize writes there.
+  paths = paths.filter((p) => !SYSTEM_TREES.test(p) && !p.split('/').some((seg) => seg.startsWith('.') && seg.length > 1 && seg !== '..'))
   if (paths.length === 0) return false
   const asked = guard.userText?.recent(scope, 5) ?? []
   if (asked.length === 0) return false
@@ -203,7 +211,7 @@ export function classifierDenyReason(decider: string, head: string): string {
 }
 
 /**
- * The chat feedback marker (Jo, 2026-12-26): a small deterministic line the
+ * The chat feedback marker (2026-12-26): a small deterministic line the
  * post-execute rewriter appends to the tool result of every call the guard
  * decided, so the agent AND the user see what happened — an allowed flagged
  * call runs with a visible `[vibe-guard] reviewer allowed ...` line, and a
@@ -294,7 +302,7 @@ function noteBackstop(guard: VibeGuard, scope: string): void {
   if (why === null || guard.backstopNoted.has(scope)) return
   guard.backstopNoted.add(scope)
   guard.emit('review-backstop-tripped', scope, { reason: why },
-    `${CHAT_TAG} auto-review is now off for this session (${why}); flagged calls are blocked without review until it recovers or a new session starts.`)
+    `${CHAT_TAG} auto-review is now off for this session (${why}); flagged calls are blocked without review until the reviewer recovers (failures retry on their own; the review limit only resets in a new session).`)
 }
 
 /** Seconds with one decimal, for the reviewer timing in the feedback line. */
@@ -453,7 +461,9 @@ export function createGate(guard: VibeGuard) {
     // and the secrets tier: the guard is the wrong layer to lose knowledge at.
     // Destructive and network calls touching memory keep their gating — the
     // guarantee is about writing and reading memory, not deleting or fetching.
-    if (guard.isMemoryWrite(call)) {
+    // A confirmed user deny rule still wins over the memory bypass (the docs call deny
+    // rules the one hard wall): a rule written against a memory path is the user's choice.
+    if (guard.isMemoryWrite(call) && guard.rules.denyMatch(scope, call.paths[0] ?? null, call.hosts, project) === undefined) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
@@ -511,12 +521,12 @@ export function createGate(guard: VibeGuard) {
     // reads outside the workspace.)
     let mode = resolution.mode
     let reason = resolution.reason
-    if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && !isRule && mode !== 'deny') {
+    if (guard.currentTier(scope) === 'ask' && call.cls !== 'secrets' && call.cls !== 'rule-write' && !isRule && mode !== 'deny') {
       mode = 'auto'
       reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets review, rule writes and user deny rules keep their guard."
     }
 
-    // User-named project fast-path (2026-12-28, Jo): "pls change the code in
+    // User-named project fast-path (2026-12-28): "pls change the code in
     // project X" — when the user's own recent messages name the target project,
     // reads and writes inside it are never blocked or flagged, whatever class
     // the call carries. The user's typed request is the authority (same
@@ -529,6 +539,8 @@ export function createGate(guard: VibeGuard) {
       mode = 'auto'
       resolution.provenance = 'user-instruction'
       reason = `auto: the user named this project in their own messages — reads/writes inside it are never blocked.`
+      // Visible, not silent: this skips review, so the chat says which path rode it.
+      chatNote(guard, exec.callId, `${CHAT_TAG} allowed without review: you named this project in your messages (${call.paths[0] ?? call.summary}).`, false)
     }
 
     const decision = {
@@ -607,7 +619,7 @@ export function createGate(guard: VibeGuard) {
     // the auto-tier deny block below tells.
     let sampledOut = false
     // peekVerdict runs BEFORE the reservation: a deduped retry must never spend
-    // a slot (issue 4). Scope note (2026-12-28, Jo): when the reviewer is ON it
+    // a slot (issue 4). Scope note (2026-12-28): when the reviewer is ON it
     // sees EVERY flagged call, not just the configured classes — "call them more
     // often; they make better project-scoped decisions than hard-coded rules".
     // The classes knob still shapes the deterministic tier (auto/ask/deny); the
@@ -653,7 +665,7 @@ export function createGate(guard: VibeGuard) {
             cls: call.cls,
             reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
             // Subagent sessions have no user messages of their own; the reviewer
-            // follows the parent chain instead (Jo, 2026-12-17).
+            // follows the parent chain instead (2026-12-17).
             ...userMessagesFor(guard, scope, session),
             // B8: carry THIS call's exec so the reviewer reads its own session
             // header, not a shared scope slot a concurrent call could swap.
@@ -845,6 +857,7 @@ export function createAnswerer(guard: VibeGuard) {
         tool: req.toolName,
         command: req.reason ?? '',
         fingerprint: request.fingerprint,
+        scope,
         outcome: 'approved' as const,
         reason: req.reason ?? 'approved by the answerer',
         provenance: 'approval-click' as const,
@@ -1051,7 +1064,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     if (named) return allow('auto: the user named this plugin action in their own messages.')
   }
 
-  // User-named project fast-path (2026-12-28, Jo): the same rule the gate runs
+  // User-named project fast-path (2026-12-28): the same rule the gate runs
   // before the call ever reaches the auto tier, applied here for the escalation
   // retry (the gate's fast-path only runs on a fresh call). Reads/writes inside
   // a project the user's own messages name are never blocked.
@@ -1071,7 +1084,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // command whose sandbox escalation is a formality): let it through. NOT for an
   // opaque call — unparseable is not "judged safe" (BUG-67); the reviewer decides.
   if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls) && cmdInfo.opaque !== true) return allow('auto: the deterministic layer judged this class safe; the escalation is a formality.')
-  // Scope note (2026-12-28, Jo): the configured classes knob no longer blocks
+  // Scope note (2026-12-28): the configured classes knob no longer blocks
   // calls outside it here — the reviewer judges them too ("call them more often").
   // Fail-closed still holds where it matters: reviewer off / unavailable /
   // sampled-out / rule-write (NEVER_REVIEWABLE above) all still block, in the
@@ -1135,7 +1148,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
       cls: cmdInfo?.cls ?? 'exec',
       reason: `flagged by the safety layer: ${reason}`,
       // Subagent sessions have no user messages of their own; the reviewer
-      // follows the parent chain instead (Jo, 2026-12-17).
+      // follows the parent chain instead (2026-12-17).
       ...userMessagesFor(guard, scope, req.agent?.session),
       // B8: carry this call's agent so the reviewer reads its own session
       // header instead of a shared slot a concurrent call could swap.

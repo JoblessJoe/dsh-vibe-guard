@@ -414,7 +414,7 @@ function decompressWrite(part: string): boolean {
 
 /**
  * Hosts named in URLs or as bare host arguments. Bare hosts (a Tailscale name,
- * `pi`, `backupjo`) have no TLD, so they must be captured too — otherwise a
+ * `pi`, `backuphost`) have no TLD, so they must be captured too — otherwise a
  * grant for `ssh pi` can never be keyed on a host and the network tier is
  * skipped entirely.
  */
@@ -526,6 +526,9 @@ export function classify(
     }
     const targets = [...redirectTargets(part)]
     let partPaths = 0
+    // Environment dumps hand every API key and token in the process environment to
+    // the model (and its provider): a secrets read, whatever the command is called.
+    if (dumpsEnvironment(cmd, argv)) cls = 'secrets'
 
     // A redirect is a write regardless of which command produced it — `echo hi >
     // out.txt` writes out.txt even though echo itself is read-only.
@@ -620,6 +623,11 @@ export function classify(
     }
   }
 
+  // The guard's own control API (tier, rulesheet, revoke). The host authenticates /api
+  // requests, but the agent must never be one `curl` away from them either: a command
+  // that names the API is a rule-write, which is never auto-allowed or reviewable.
+  if (GUARD_API.test(command)) { cls = 'rule-write'; insideWorkspace = false }
+
   // Unreadable code (heredocs, `-c`, substitutions) is judged by what its text says it does, not blocked for being unreadable.
   if (opaque && cls !== 'secrets' && DANGER_TEXT.test(command)) { cls = stricter(cls, 'destructive'); insideWorkspace = false }
   if (cls === 'destructive' && paths.length === 0) insideWorkspace = false // nothing proves it stays inside
@@ -635,6 +643,23 @@ export function classify(
       (hosts.length > 0 ? ` -> ${[...new Set(hosts)].sort().join(', ')}` : '')
 
   return { tool, cls, fingerprint, commandPart, parts, paths, hosts, opaque, insideWorkspace, summary: command.trim() || tool }
+}
+
+/** The plugin's own HTTP routes. */
+const GUARD_API = /\/api\/dsh-vibe-guard\b/i
+
+/**
+ * `env`, `printenv`, a bare `set` / `export -p` / `declare -p`, and `history` print
+ * secrets the process holds. `env FOO=1 cmd` (runs a command) and `set -e` are not dumps.
+ */
+export function dumpsEnvironment(cmd: string, argv: string[]): boolean {
+  const rest = argv.slice(1)
+  if (cmd === 'printenv') return true
+  if (cmd === 'env') return rest.every((a) => a.startsWith('-')) // no command to run: it prints
+  if (cmd === 'set') return rest.length === 0
+  if (cmd === 'export' || cmd === 'declare' || cmd === 'typeset') return rest.every((a) => /^-[pxf]+$/.test(a))
+  if (cmd === 'history') return true
+  return false
 }
 
 /** Class one resolved path against the workspace root. */
@@ -672,6 +697,8 @@ export const SECRET_PREFIXES = [
 // Strict: unmistakable secret files. `.env.example`-style templates hold no secrets; `process.env.X` is code, not a file.
 export const SECRET_PATTERNS = [
   /^(\.env(\.(?!example$|sample$|template$|dist$)[\w-]+)?|[\w-]+\.env)$/, /\.(key|pem|p12|pfx|crt)$/i, /^id_(rsa|ed25519|ecdsa)/,
+  // Shell/REPL history holds pasted tokens and `export KEY=…` lines.
+  /^\.(bash|zsh|sh|python|node|psql|mysql|sqlite|rediscli|lesshst)_?history$/i, /^\.(zsh|bash)_history/,
 ]
 // Loose: a word that may equally be a grep pattern, a JSON key (`max_tokens`) or a table name. Only counts for file-shaped arguments.
 const LOOSE_SECRET = [/credentials/i, /secrets/i, /token/i, /apikey/i, /api[_-]?key/i]

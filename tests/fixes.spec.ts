@@ -25,7 +25,7 @@ import { resolve as pathResolve } from 'node:path'
 import { mkdirSync, symlinkSync, unlinkSync, rmdirSync, existsSync } from 'node:fs'
 const resolveRelativeForTest = (root: string, raw: string) => pathResolve(root, raw)
 const realResolveForTest = (p: string) => realResolve(p)
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const HOME = '/home/u'
 const resolvePath = (p: string) => p
 
@@ -140,10 +140,10 @@ test('BUG-8: ssh to a bare host records a host and can be granted per host', () 
   assert.equal(second.resolution.mode, 'auto', 'same host, same session → no prompt')
 
   // A different host still asks.
-  assert.equal(decide(h, 'bash', { command: 'ssh backupjo "uptime"' }).resolution.mode, 'ask')
+  assert.equal(decide(h, 'bash', { command: 'ssh backuphost "uptime"' }).resolution.mode, 'ask')
 
   // user@host and flags do not break the host key.
-  const u = classify('bash', { command: 'ssh -p 2222 jo@pi "uptime"' }, WORKSPACE, resolvePath)
+  const u = classify('bash', { command: 'ssh -p 2222 user@pi "uptime"' }, WORKSPACE, resolvePath)
   assert.equal(u.hosts[0], 'pi')
 })
 
@@ -156,7 +156,7 @@ test('BUG-9: a tool-wide read grant does not auto-allow a destructive call', () 
   assert.equal(r.resolution.mode, 'ask', 'a read grant is not a blanket allow')
 
   // The matching capability grant does auto-allow — same kind AND same target.
-  const needed = capabilityFor('destructive', resolveRelativeForTest('/home/u/dsh/projects/vibe-guard', '../data'))
+  const needed = capabilityFor('destructive', resolveRelativeForTest('/home/u/work/vibe-guard', '../data'))
   h.capabilities.grant('bash', needed, 's1', 'user')
   assert.equal(decide(h, 'bash', { command: 'rm -rf ../data' }).resolution.mode, 'auto')
 })
@@ -252,7 +252,7 @@ test('BUG-25: view.denyList is the secrets path list, not the word "secrets"', (
 test('BUG-1: the store exposes getSnapshot, which is what the picker reads', async (t) => {
   // The harness checkout is a local dev convenience, not a package dependency:
   // skip cleanly when it is not present instead of failing the suite elsewhere.
-  const storeMod = '$DSH_SRC/packages/client/store/lib/index.js'
+  const storeMod = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/client/store/lib/index.js'
   if (!existsSync(storeMod)) { t.skip('dsh client-store checkout not present on this machine'); return }
   const { createSnapshotStore } = await import(storeMod)
   const store = createSnapshotStore<{ view: unknown; error: string | null }>({ view: null, error: null })
@@ -271,11 +271,11 @@ test('normalizeHost still normalizes URL hosts', () => {
 // --- BUG-17: git config writes ~/.gitconfig, it is not read-only -----------
 test('BUG-17: git config writes — global config is outside the workspace', () => {
   const h = harness()
-  const local = decide(h, 'bash', { command: 'git config user.email jo@example.com' })
+  const local = decide(h, 'bash', { command: 'git config user.email user@example.com' })
   assert.notEqual(local.call.cls, 'read-only', 'git config writes .git/config')
   assert.equal(local.call.cls, 'workspace-write', 'a repo-local config write is a workspace write')
 
-  const global = decide(h, 'bash', { command: 'git config --global user.email jo@example.com' })
+  const global = decide(h, 'bash', { command: 'git config --global user.email user@example.com' })
   assert.equal(global.call.cls, 'outside-workspace', '~/.gitconfig is outside the workspace')
   assert.equal(global.resolution.mode, 'ask')
 })

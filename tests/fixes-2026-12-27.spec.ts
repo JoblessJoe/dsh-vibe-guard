@@ -24,7 +24,7 @@ import { STRICT_TABLE } from '../src/policy.ts'
 import { CALL_MAP_CAP } from '../src/consts.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
-const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
+const WORKSPACE = '/home/u/work/vibe-guard'
 const resolvePath = (p: string) => p
 const hosts = (cmd: string) => classify('bash', { command: cmd }, WORKSPACE, resolvePath).hosts
 
@@ -34,8 +34,8 @@ test('BUG-76: scp/rsync/git remote specs yield the real host, not the first oper
   // file of a transfer became the "host" and the real remote was never captured.
   assert.deepEqual(hosts('scp file.txt pi:/path/x'), ['pi'], 'the source file is not the host')
   assert.deepEqual(hosts('scp -P 2222 file.txt pi:/path/x'), ['pi'], 'a port flag does not shift the scan')
-  assert.deepEqual(hosts('scp ./notes.md jo@backupjo:/backups/'), ['backupjo'], 'user@host:path still works')
-  assert.deepEqual(hosts('rsync src/ backupjo:/dest/'), ['backupjo'], 'rsync remotes were missed entirely')
+  assert.deepEqual(hosts('scp ./notes.md user@backuphost:/backups/'), ['backuphost'], 'user@host:path still works')
+  assert.deepEqual(hosts('rsync src/ backuphost:/dest/'), ['backuphost'], 'rsync remotes were missed entirely')
   assert.deepEqual(hosts('git clone git@github.com:x/y.git'), ['github.com'], 'git scp-style URLs were missed')
   assert.deepEqual(hosts('git remote add origin git@gitlab.com:a/b.git'), ['gitlab.com'])
   // No regression: local-only transfers and plain git subcommands stay host-less.
@@ -46,7 +46,7 @@ test('BUG-76: scp/rsync/git remote specs yield the real host, not the first oper
 
 test('BUG-76: ssh/sftp bare-host forms are unchanged', () => {
   assert.deepEqual(hosts('ssh pi "uptime"'), ['pi'])
-  assert.deepEqual(hosts('ssh -p 2222 jo@pi "uptime"'), ['pi'])
+  assert.deepEqual(hosts('ssh -p 2222 user@pi "uptime"'), ['pi'])
   assert.deepEqual(hosts('sftp user@host'), ['host'])
 })
 
