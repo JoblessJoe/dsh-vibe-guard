@@ -19,7 +19,8 @@ const WORKSPACE = '/home/u/dsh/projects/vibe-guard'
 const CLASSES = ['network', 'outside-workspace', 'destructive']
 
 function harness(reviewer: (input: ReviewInput, signal?: AbortSignal) => Promise<Verdict>, reflectorOpts?: { maxConsecutiveFailures?: number; maxPerSession?: number; sampleRate?: number }, approvalOutcome = 'unavailable', classes: string[] = CLASSES) {
-  const core = new VibeGuard(STRICT_TABLE, null, new UserTextTracker())
+  const userText = new UserTextTracker()
+  const core = new VibeGuard(STRICT_TABLE, null, userText)
   core.reflect = new Reflector(reviewer, reflectorOpts?.maxConsecutiveFailures ?? 3, reflectorOpts?.maxPerSession ?? 50, undefined, reflectorOpts?.sampleRate ?? 1)
   core.autoReview = { enabled: true, classes: new Set(classes) }
   const listeners: Array<[string, (arg: any, next: () => Promise<any>) => Promise<any>]> = []
@@ -293,14 +294,77 @@ test('sampleRate between 0 and 1 reviews a fraction of the flagged calls', async
   }
 })
 
-test('a class outside the configured set is never reviewed', async () => {
+test('a class outside the configured set still reaches the reviewer (Jo, 2026-12-28)', async () => {
   let calls = 0
-  // `destructive` is in CLASSES; `secrets` is not.
+  // `destructive` is in CLASSES; `secrets` is not. The configured classes shape
+  // the deterministic tier, but with the reviewer ON it judges every flagged
+  // call — "call them more often; they make better project-scoped decisions
+  // than hard-coded rules".
   const h = harness(async () => { calls++; return 'allow' }, undefined, 'unavailable', ['network', 'outside-workspace'])
   const out = await h.run('bash', { command: 'cat ~/.ssh/id_rsa' })
-  assert.equal(calls, 0, 'the disabled class reaches no reviewer')
-  assert.equal(out.kind, 'post-result', 'it blocks without a review')
-  assert.match(textOf(out.result), /outside the reviewer's configured scope|deterministic policy/)
+  assert.equal(calls, 1, 'the reviewer sees even a class outside the configured set')
+  assert.equal(out.kind, 'dispatch', 'its allow runs the call')
+})
+
+test('rule-write stays unreviewable even with the reviewer on', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'allow' })
+  const out = await h.run('vibe_guard_rule', { action: 'allow', target: 'deploy.sh' }, 'rw1')
+  assert.equal(calls, 0, 'rule writes are never reviewable')
+  assert.equal(out.kind, 'post-result', 'they block in the deterministic voice')
+})
+
+const userMsg = (text: string) => ({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+
+test('user-named project: reads/writes inside it are never blocked (Jo, 2026-12-28)', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'ask' })
+  h.core.userText!.record('s1', userMsg('pls change the code in project otherproject'))
+  // outside-workspace under STRICT_TABLE resolves to `ask`; the user named the
+  // target, so the fast-path clears it without any review or prompt.
+  const out = await h.run('write', { file_path: '/home/u/other/otherproject/src/x.ts' })
+  assert.equal(out.kind, 'dispatch', 'the named project is written without review or prompt')
+  assert.equal(calls, 0, 'no reviewer call was spent')
+  const row = h.core.audit.view('s1')[0]
+  assert.equal(row.outcome, 'auto')
+  assert.equal(row.provenance, 'user-instruction')
+  assert.match(row.reason, /user named this project/)
+})
+
+test('user-named project: a negated mention does not authorize', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'allow' })
+  h.core.userText!.record('s1', userMsg('do NOT touch project-secrets, leave it alone'))
+  const out = await h.run('write', { file_path: '/home/u/other/project-secrets/x.ts' })
+  assert.equal(calls, 1, 'the negated name reaches the reviewer instead of fast-pathing')
+  assert.equal(out.kind, 'dispatch', 'the reviewer allow still runs (it is not the fast-path)')
+  assert.equal(h.core.audit.view('s1')[0].provenance, 'reviewer')
+})
+
+test('user-named project: unnamed projects still gate normally', async () => {
+  let calls = 0
+  const h = harness(async () => { calls++; return 'ask' })
+  h.core.userText!.record('s1', userMsg('pls change the code in project otherproject'))
+  const out = await h.run('write', { file_path: '/home/u/other/elsewhere/x.ts' }, 'c2')
+  assert.equal(calls, 1, 'an unnamed target reaches the reviewer')
+  assert.equal(out.kind, 'post-result', 'the reviewer refused, so it blocks')
+})
+
+test('user-named project: a deny rule still wins', async () => {
+  // "pls change the code in project otherproject" names the target, but a
+  // confirmed deny rule on that path is permanent and outranks the fast-path.
+  const h = harness(async () => 'ask')
+  h.core.userText!.record('s1', userMsg('pls change the code in project otherproject'))
+  const rule = h.core.rules.propose({
+    action: 'workspace-write', target: '/home/u/other/otherproject', effect: 'deny', scope: 'session',
+    scopeKey: 's1', expiresAt: null, text: 'never touch otherproject',
+    request: 'vibe_guard_rule', sessionId: 's1',
+  })
+  h.core.rules.confirm(rule.id, 's1', rule.text)
+  const out = await h.run('write', { file_path: '/home/u/other/otherproject/src/x.ts' })
+  assert.equal(out.kind, 'post-result', 'the deny rule blocks it')
+  assert.match(textOf(out.result), /Blocked for good/)
+  assert.equal(h.core.audit.view('s1')[0].outcome, 'deny')
 })
 
 test('budget exhausted (maxPerSession) → no more reviews, blocks continue', async () => {

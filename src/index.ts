@@ -91,7 +91,14 @@ export interface AutoReviewConfig {
    *  (was 15s: telemetry showed 9 fail-closed timeouts and a p99 right at the
    *  old cap — the local model can take >15s on a long prompt). */
   timeoutMs?: number
-  /** Which effect classes consult the reviewer. Default: the SOFT trio. */
+  /**
+   * Which effect classes consult the reviewer. INFORMATIONAL since 2026-12-28
+   * (Jo): with the reviewer ON it judges EVERY flagged call, not just these —
+   * "call them more often; they make better project-scoped decisions than hard
+   * coded rules". The knob still shapes the deterministic tier (auto/ask/deny)
+   * and is shown in the tab, but no longer hard-blocks anything itself.
+   * Default: the SOFT trio.
+   */
   classes?: string[]
   /**
    * What fraction of the FLAGGED calls the reviewer sees, in [0,1]. Default 1 =
@@ -195,7 +202,7 @@ export const inject = ['tools', 'llm', 'sessions', 'sandboxPolicy', 'systemPromp
  * The opening line is chosen per tier at assembly time; it changes no decision.
  */
 /** The shared body. Tier-neutral; the reviewer's question + the rulesheet. */
-const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules you can edit yourself: in the Vibe Guard tab, via vibe_guard_rulesheet, or in the profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed.`
+const GUIDE_REST = `The reviewer's one question: is this call needed to finish the user's task, and destructive in an unknown way? Needed and not newly-destructive → runs; otherwise → blocked. It checks the standing RULESHEET (allow/deny rules you can edit yourself: in the Vibe Guard tab, via vibe_guard_rulesheet, or in the profile config) — and, when configured, the project's own rules files (its AGENTS.md) — first. Propose rule edits when a block was a stale rule or the user states a preference; apply after they confirm. Memory writes are always allowed. Reads and writes inside a project the user NAMED in their own messages ("pls change the code in project X") are never blocked — no review, no prompt.`
 
 /** The auto-tier head: no prompts; a block means rethink, then ask. */
 const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the sandbox and full access. No approval prompts reach the user — a reviewer LLM judges flagged calls against your task, in context (the same command can pass in one worktree and be blocked in another). When BLOCKED: rethink and find a safer way if one exists; if the blocked action really is what's needed, finish your turn and ask the user — their "yes" in chat is what the reviewer sees next. Never promise a prompt or wait for one. ${GUIDE_BLOCK_NOTE} Rule confirmations and explicit sandbox-escalation requests are the only things that reach the user.

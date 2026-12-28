@@ -113,6 +113,78 @@ function userNamed(messages: string[], needle: string): boolean {
 }
 
 /**
+ * User-named project (2026-12-28, Jo): "pls change the code in project X" —
+ * reads and writes inside a project the user's OWN messages name are never
+ * blocked. The user's typed message is the authority (same principle as the
+ * plugin_manager fast-path, negation-checked); a user deny rule still wins
+ * (it returns as a hard deny before any of this runs). Scoped to project
+ * reads and writes only — destructive, network, secrets and rule-write keep
+ * their gating, and everything else still reaches the reviewer.
+ */
+const USER_PROJECT_CLASSES = new Set(['read-only', 'workspace-write', 'outside-workspace'])
+
+/**
+ * Directory names too generic to count as "a project the user named": a
+ * mention of "build", "docs" or "src" inside a task message must not
+ * authorize every path that happens to have an ancestor with that name.
+ */
+const GENERIC_DIR_NAMES = new Set([
+  'src', 'lib', 'libs', 'bin', 'build', 'dist', 'out', 'obj', 'target', 'tmp', 'temp', 'tmpdir',
+  'logs', 'log', 'cache', 'caches', 'node_modules', 'vendor', 'test', 'tests', 'spec', 'specs',
+  '__tests__', 'fixtures', 'docs', 'doc', 'documents', 'include', 'inc', 'pub', 'public',
+  'private', 'static', 'assets', 'media', 'data', 'db', 'database', 'backup', 'backups',
+  'var', 'usr', 'etc', 'home', 'root', 'users', 'user', 'mnt', 'opt', 'srv', 'dev', 'proc',
+  'sys', 'run', 'main', 'master', 'staging', 'prod', 'production', 'projects', 'project',
+  'code', 'codebase', 'repo', 'repos', 'work', 'workspace', 'workspaces', 'files',
+  'downloads', 'desktop', 'share', 'shared', 'debug', 'release',
+])
+
+/**
+ * Does any path's ancestor (bounded walk) match something the user named in
+ * their own recent messages — by full path or by directory name (word
+ * boundary, negation-checked, not a generic name)? Home-directory names are
+ * covered by the generic list; a match on the literal "/home/u" only fires if
+ * the user typed that exact path, which is what they asked for.
+ */
+function userNamedProject(guard: VibeGuard, scope: string, paths: string[]): boolean {
+  if (paths.length === 0) return false
+  const asked = guard.userText?.recent(scope, 5) ?? []
+  if (asked.length === 0) return false
+  const word = (needle: string) => new RegExp(`(^|[^\\w-])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w-])`, 'gi')
+  for (const p of paths) {
+    let dir = p
+    for (let hop = 0; hop < 8; hop++) {
+      const base = dir.slice(dir.lastIndexOf('/') + 1)
+      if (base.length >= 3 && !GENERIC_DIR_NAMES.has(base.toLowerCase())) {
+        // Negation-checked: a match only counts when it is not inside the user's
+        // own negation window ("don't touch project-x"). userNamed does that via
+        // a single boundary pattern; for the per-segment needle we inline it.
+        const hit = asked.some((m) => {
+          for (const match of m.matchAll(word(dir))) {
+            const idx = (match.index ?? 0) + match[1].length
+            const before = m.slice(Math.max(0, idx - 80), idx)
+            const after = m.slice(idx + dir.length, idx + dir.length + 40)
+            if (!NEGATION.test(before) && !NEGATION.test(after)) return true
+          }
+          for (const match of m.matchAll(word(base))) {
+            const idx = (match.index ?? 0) + match[1].length
+            const before = m.slice(Math.max(0, idx - 80), idx)
+            const after = m.slice(idx + base.length, idx + base.length + 40)
+            if (!NEGATION.test(before) && !NEGATION.test(after)) return true
+          }
+          return false
+        })
+        if (hit) return true
+      }
+      const parent = dir.slice(0, dir.lastIndexOf('/')) || '/'
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  return false
+}
+
+/**
  * The guard's own block voice (BUG-53/BUG-55): names the decider, states the
  * user never saw the call, and forbids workarounds. Every auto-tier block the
  * plugin can produce goes through this, so the agent never reads a classifier
@@ -265,7 +337,7 @@ export function createGate(guard: VibeGuard) {
       // network or secrets must keep its class in the audit row.
       const call = classify('bash', { command: target }, cwd, (p) => resolvePath(p))
       if (exec.callId !== undefined) {
-        guard.commandByCall.set(exec.callId, { command: target, cls: call.cls, scope: sid, fingerprint: call.fingerprint })
+        guard.commandByCall.set(exec.callId, { command: target, cls: call.cls, scope: sid, fingerprint: call.fingerprint, paths: call.paths, root: cwd })
         guard.requestsByCall.set(exec.callId, {
           tool: exec.name, capability: capabilityFor('rule-write', null), scope: sid, host: null,
           fingerprint: `escalate:${call.fingerprint}`, escalate: call.fingerprint,
@@ -294,7 +366,7 @@ export function createGate(guard: VibeGuard) {
     if (exec.callId !== undefined) {
       guard.commandByCall.set(exec.callId, {
         command: isCommand ? String(args.command ?? '') : call.summary,
-        cls: call.cls, scope, fingerprint: call.fingerprint,
+        cls: call.cls, scope, fingerprint: call.fingerprint, paths: call.paths, root,
       })
       if (guard.commandByCall.size >= CALL_MAP_CAP) {
         const oldest = guard.commandByCall.keys().next()
@@ -419,6 +491,21 @@ export function createGate(guard: VibeGuard) {
       reason = "auto: Vibe Guard is off — the host's own rules decide. Only the secrets review, rule writes and user deny rules keep their guard."
     }
 
+    // User-named project fast-path (2026-12-28, Jo): "pls change the code in
+    // project X" — when the user's own recent messages name the target project,
+    // reads and writes inside it are never blocked or flagged, whatever class
+    // the call carries. The user's typed request is the authority (same
+    // principle as the plugin_manager fast-path). A deny rule (user deny, or
+    // any rule that resolved to mode deny) still wins: this check runs AFTER
+    // policy resolution and refuses to touch a deny verdict. Destructive,
+    // secrets and rule-write keep their own gating and are NOT covered.
+    if (mode === 'ask' && USER_PROJECT_CLASSES.has(call.cls) && call.opaque !== true
+      && userNamedProject(guard, scope, call.paths)) {
+      mode = 'auto'
+      resolution.provenance = 'user-instruction'
+      reason = `auto: the user named this project in their own messages — reads/writes inside it are never blocked.`
+    }
+
     const decision = {
       id: exec.callId ?? crypto.randomUUID(),
       at: Date.now(),
@@ -491,9 +578,12 @@ export function createGate(guard: VibeGuard) {
     // the auto-tier deny block below tells.
     let sampledOut = false
     // peekVerdict runs BEFORE the reservation: a deduped retry must never spend
-    // a slot (issue 4).
+    // a slot (issue 4). Scope note (2026-12-28, Jo): when the reviewer is ON it
+    // sees EVERY flagged call, not just the configured classes — "call them more
+    // often; they make better project-scoped decisions than hard-coded rules".
+    // The classes knob still shapes the deterministic tier (auto/ask/deny); the
+    // backstops below still fail closed when the reviewer is off or unavailable.
     if (guard.autoReview?.enabled === true && guard.reflect !== null && !isRule
-      && (guard.autoReview.classes.has(call.cls) || call.opaque === true)
       && guard.reflect.peekVerdict(scope, call.fingerprint) === undefined) {
       if (!guard.reflect.shouldReview()) {
         // MED-5: a session backstop (cap / failure streak) wins the story; a
@@ -923,6 +1013,15 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     if (named) return allow('auto: the user named this plugin action in their own messages.')
   }
 
+  // User-named project fast-path (2026-12-28, Jo): the same rule the gate runs
+  // before the call ever reaches the auto tier, applied here for the escalation
+  // retry (the gate's fast-path only runs on a fresh call). Reads/writes inside
+  // a project the user's own messages name are never blocked.
+  if (cmdInfo !== undefined && USER_PROJECT_CLASSES.has(cmdInfo.cls) && cmdInfo.opaque !== true
+    && userNamedProject(guard, scope, cmdInfo.paths ?? [])) {
+    return allow('auto: the user named this project in their own messages — reads/writes inside it are never blocked.')
+  }
+
   // The deterministic floor (BUG-54): only the never-reviewable classes are
   // blocked without consulting the reviewer. Catastrophic commands are NOT a
   // hard block any more — they go to the LLM, which judges them like everything
@@ -934,12 +1033,11 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // command whose sandbox escalation is a formality): let it through. NOT for an
   // opaque call — unparseable is not "judged safe" (BUG-67); the reviewer decides.
   if (cmdInfo !== undefined && BENIGN.has(cmdInfo.cls) && cmdInfo.opaque !== true) return allow('auto: the deterministic layer judged this class safe; the escalation is a formality.')
-  // Configured reviewer scope: the reviewer only approves the effect classes the
-  // user enabled; anything else is blocked without a review (fail closed). An
-  // opaque call is the exception — it reaches the reviewer at any class (BUG-67).
-  if (guard.autoReview !== null && cmdInfo !== undefined && cmdInfo.opaque !== true && !guard.autoReview.classes.has(cmdInfo.cls)) {
-    return reject('deterministic policy', `the deterministic policy refused it (class "${cmdInfo.cls}" is outside the reviewer's configured scope — fail closed)`)
-  }
+  // Scope note (2026-12-28, Jo): the configured classes knob no longer blocks
+  // calls outside it here — the reviewer judges them too ("call them more often").
+  // Fail-closed still holds where it matters: reviewer off / unavailable /
+  // sampled-out / rule-write (NEVER_REVIEWABLE above) all still block, in the
+  // deterministic voice, further down.
 
   // The gate already reviewed this exact call and stored `ask`: block without
   // paying for a second review.
