@@ -29,3 +29,7 @@ rulesheet-draft.md
 Notes/
 forge/*.md
 .scratch/
+
+# dev artifacts (untracked, regenerable)
+.awesome-pr/
+.npm-cache/
