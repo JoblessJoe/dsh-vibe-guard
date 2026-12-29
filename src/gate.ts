@@ -234,6 +234,14 @@ export function chatNote(guard: VibeGuard, callId: string | undefined, text: str
   guard.chatNotes.set(callId, { text, blocked })
 }
 
+/** Add a line to a call's existing allow note (or start one); a block note is left alone. */
+export function chatNoteAppend(guard: VibeGuard, callId: string | undefined, text: string): void {
+  if (callId === undefined) return
+  const prior = guard.chatNotes.get(callId)
+  if (prior?.blocked === true) return
+  chatNote(guard, callId, prior === undefined ? text : `${prior.text}\n${text}`, false)
+}
+
 /**
  * The single voice for auto-tier decisions (review R1): ONE pair of recorders
  * that every auto-tier block/allow goes through — the gate's own conversion AND
@@ -252,6 +260,8 @@ export interface AutoTierSite {
   provenance: 'reviewer' | 'class-default'
   /** Present on the gate's own rows (it measured the call); absent on decideAutoTier's. */
   latencyMs?: number
+  /** Sandbox level the call escalated to, when it did. */
+  sandbox?: string
 }
 
 /** Record one blocked auto-tier call: a single audit row plus the guard-voice
@@ -288,6 +298,7 @@ export function recordAllowed(site: AutoTierSite & { reason: string }): void {
     id: site.callId ?? crypto.randomUUID(), at: Date.now(), session: site.scope,
     tool: site.tool, command: site.command, fingerprint: site.fingerprint,
     cls: site.cls, outcome: 'auto', reason: site.reason, provenance: site.provenance,
+    ...(site.sandbox !== undefined ? { sandbox: site.sandbox } : {}),
     ...(site.latencyMs !== undefined ? { latencyMs: site.latencyMs } : {}),
   })
 }
@@ -414,6 +425,10 @@ export function createGate(guard: VibeGuard) {
     const wantsEscalation = guard.currentTier(scope) === 'auto'
       && (isCommand || isPath)
       && typeof args.sandbox_permissions === 'string' && (args.sandbox_permissions as string).length > 0
+    // Recorded on every decision row of this call and named in the chat (B1/T7).
+    const sandbox = wantsEscalation ? String(args.sandbox_permissions) : undefined
+    const sandboxField = sandbox !== undefined ? { sandbox } : {}
+    const sandboxLine = `${CHAT_TAG} this call ran with the sandbox raised to ${sandbox}${String(args.justification ?? '') !== '' ? ` (reason given: "${String(args.justification).slice(0, 160)}")` : ''}.`
     /**
      * The `next()` exit for a call that may carry a sandbox escalation.
      * `preApproved` is for the exits where the call is already cleared — the
@@ -436,6 +451,7 @@ export function createGate(guard: VibeGuard) {
           }
           guard.autoDecisions.set(callId, { outcome: 'allowed-once', reason: '' })
         }
+        chatNoteAppend(guard, callId, sandboxLine)
         return next()
       }
       const outcome = await decideAutoTier(guard, {
@@ -446,7 +462,7 @@ export function createGate(guard: VibeGuard) {
         ...exec.signal !== undefined ? { signal: exec.signal } : {},
       }, scope)
       guard.emit('sandbox-escalation', scope, { ...escDetail, outcome: outcome === 'allowed-once' ? 'allowed' : 'refused' })
-      if (outcome === 'allowed-once') return next()
+      if (outcome === 'allowed-once') { chatNoteAppend(guard, callId, sandboxLine); return next() }
       // decideAutoTier recorded the audit row and cached the classifier-voice
       // reason; hand it to the pipeline as the gate's own deny and consume the
       // cache so the post-execute rewriter does not restate it.
@@ -468,7 +484,7 @@ export function createGate(guard: VibeGuard) {
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
         reason: "auto: memory write — the agent's own memory files are never blocked.",
-        provenance: 'class-default',
+        provenance: 'class-default', ...sandboxField,
         latencyMs: performance.now() - t0,
       })
       return allowOrBlockEscalation(true)
@@ -483,9 +499,11 @@ export function createGate(guard: VibeGuard) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
-        reason: 'auto: the user approved an escalation for this exact command.', provenance: 'approval-click',
+        reason: 'auto: the user approved an escalation for this exact command.', provenance: 'approval-click', ...sandboxField,
         latencyMs: performance.now() - t0,
       })
+      // A secrets read is never chat-silent, even when the user approved it.
+      chatNote(guard, exec.callId, `${CHAT_TAG} allowed a secrets-class call (${call.summary.slice(0, 120)}): you approved an escalation for this exact command.`, false)
       return allowOrBlockEscalation(true)
     }
 
@@ -554,6 +572,7 @@ export function createGate(guard: VibeGuard) {
       outcome: mode === 'auto' ? 'auto' : mode === 'deny' ? 'deny' : 'ask',
       reason,
       provenance: resolution.provenance,
+      ...sandboxField,
       latencyMs: performance.now() - t0,
     }
     // The audit row is recorded ONCE per call, at the terminal point, with the
@@ -682,7 +701,7 @@ export function createGate(guard: VibeGuard) {
           if (v === 'allow') {
             recordAllowed({
               guard, scope, callId: exec.callId, tool: exec.name, command: call.summary,
-              fingerprint: call.fingerprint, cls: call.cls, provenance: 'reviewer', latencyMs: decision.latencyMs,
+              fingerprint: call.fingerprint, cls: call.cls, provenance: 'reviewer', latencyMs: decision.latencyMs, ...sandboxField,
               reason: "auto: the approval reviewer found this call serves the user's task within its scope.",
             })
             chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) in ${secs(performance.now() - rvT0)}${reasonClause(guard.reflect.peekReason(scope, call.fingerprint))}`, false)
@@ -988,6 +1007,8 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   // nothing here is meant to be reused.
   const verdictFp = fp !== '' ? fp : `unclassified:${callId ?? crypto.randomUUID()}`
 
+  // The host's escalation reason names the level: `escalate sandbox to <level>: <why>`.
+  const escalatedTo = /^escalate sandbox to (\S+?):/.exec(reason)?.[1]
   /** Cache the decision against the callId (capped: oldest entry drops first). */
   const remember = (outcome: 'allowed-once' | 'rejected', why: string): void => {
     if (callId === undefined) return
@@ -1025,6 +1046,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
     recordAllowed({
       guard, scope, callId, tool: String(req.toolName ?? 'unknown'), command, fingerprint: fp,
       cls: (cmdInfo?.cls ?? 'exec'), reason: why, provenance,
+      ...(escalatedTo !== undefined ? { sandbox: escalatedTo } : {}),
     })
     remember('allowed-once', '')
     return 'allowed-once'

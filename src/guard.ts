@@ -120,6 +120,37 @@ export class VibeGuard {
     this.notices.set(scope, list)
   }
 
+  /** Notices queued for a session (own + global it has not seen) that no tool result has carried yet. */
+  pendingNoticeCount(scope: string): number {
+    const seen = this.seenGlobal.get(scope)
+    const fresh = seen === undefined ? 0 : this.globalNotices.filter((n) => n.id > seen).length
+    return (this.notices.get(scope)?.length ?? 0) + fresh
+  }
+
+  /** Last undelivered set recorded per session, so an unchanged queue is logged once. */
+  private flushedKey = new Map<string, string>()
+
+  /**
+   * A new user message arrived while notices are still waiting (the previous turn
+   * made no tool call): write them into the trajectory as `notices-undelivered`
+   * so the log shows what the chat has not shown yet. They stay queued — the next
+   * tool result still carries them.
+   */
+  flushPendingNotices(scope: string): void {
+    const seen = this.seenGlobal.get(scope)
+    const texts = [...(this.notices.get(scope) ?? []), ...(seen === undefined ? [] : this.globalNotices.filter((n) => n.id > seen).map((n) => n.text))]
+    if (texts.length === 0) return
+    const key = texts.join('\n')
+    if (this.flushedKey.get(scope) === key) return
+    if (this.flushedKey.size >= CALL_MAP_CAP) {
+      const oldest = this.flushedKey.keys().next()
+      if (!oldest.done) this.flushedKey.delete(oldest.value)
+    }
+    this.flushedKey.set(scope, key)
+    try { this.telemetry?.event('notices-undelivered', scope, { count: texts.length, notices: texts }) } catch (e) { logWarn('telemetry', 'notices-undelivered failed', e) }
+    try { this.trajectory?.record('event', scope, { kind: 'notices-undelivered', count: texts.length, notices: texts }) } catch (e) { logWarn('trajectory', 'notices-undelivered failed', e) }
+  }
+
   /** Notices every session must see once (rulesheet edit, default-tier change, …). */
   private globalNotices: Array<{ id: number; text: string }> = []
   private globalSeq = 0

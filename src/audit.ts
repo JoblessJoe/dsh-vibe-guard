@@ -26,6 +26,8 @@ export interface Decision {
   outcome: Outcome
   reason: string
   provenance: Provenance
+  /** Sandbox level this call asked to raise itself to (escalation retry); absent otherwise. */
+  sandbox?: string
 }
 
 export class Audit {
@@ -44,6 +46,9 @@ export class Audit {
     // the tier mid-call. The id IS the harness callId, so a re-record REPLACES
     // the earlier row: the later decision is the final outcome, and the log
     // must never show both (they contradict each other).
+    // A raised sandbox must be readable from the reason alone: telemetry keeps the
+    // reason, not every extra field.
+    if (decision.sandbox && !decision.reason.includes('sandbox raised')) decision = { ...decision, reason: `${decision.reason} [sandbox raised to ${decision.sandbox}]` }
     const at = this.decisions.findIndex((d) => d.id === decision.id)
     if (at >= 0) this.decisions[at] = decision
     else this.decisions.push(decision)

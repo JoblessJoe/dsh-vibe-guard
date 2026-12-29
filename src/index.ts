@@ -214,6 +214,17 @@ const GUIDE_AUTO_HEAD = `Vibe Guard auto tier: automatic approvals between the s
 const GUIDE_ASK_HEAD = `Vibe Guard ask tier: guard on, NO auto-review — flagged calls become real approval prompts to the user; you may tell them one is coming.
 ` + GUIDE_REST
 
+/**
+ * The guide for one prompt assembly. The head follows the SESSION's tier when the
+ * assembly names its session (`scope.id`); otherwise the guard's default tier,
+ * which a restart restores from the tier file (B5/T23).
+ */
+export function guideText(core: { currentTier(sessionId?: string): 'auto' | 'ask' }, assembleCtx?: unknown): string {
+  const sid = (assembleCtx as { scope?: { id?: unknown } } | undefined)?.scope?.id
+  const tier = core.currentTier(typeof sid === 'string' ? sid : undefined)
+  return tier === 'ask' ? GUIDE_ASK_HEAD : GUIDE_AUTO_HEAD
+}
+
 export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: string; rulesheetFile?: string; tools?: boolean; memoryRoots?: string[]; autoReview?: AutoReviewConfig; telemetry?: TelemetryConfig } = {}) {
   // Fail-soft errors go to the host logger with a stable `[vibe-guard] component:` prefix.
   setLogSink((level, line) => {
@@ -455,6 +466,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     if (sessionId === '') return
     const stored = userText.record(sessionId, event.data)
     core.touchSession(sessionId) // global notices (rulesheet edits, …) count from here on
+    core.flushPendingNotices(sessionId) // B2: notices the last turn never delivered go into the trajectory
     pinProjectRules(sessionId)
     // Telemetry is ON by default and stores commands: say so, once per session, in the chat.
     if (core.telemetry !== null && !telemetryNoted.has(sessionId)) {
@@ -510,11 +522,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       // shows up in the next prompt without re-registering the section. A live
       // per-session override is out of reach here (plugin scope, not per
       // session); the file is the deployment's standing tier.
-      text: () => {
-        let tier: 'auto' | 'ask' = 'auto'
-        try { tier = JSON.parse(readFileSync(TIER_FILE, 'utf8')).tier === 'ask' ? 'ask' : 'auto' } catch { /* no file: default */ }
-        return tier === 'ask' ? GUIDE_ASK_HEAD : GUIDE_AUTO_HEAD
-      },
+      text: (assembleCtx?: unknown) => guideText(core, assembleCtx),
     })
   } catch { /* no systemPrompt service (older host / headless): the guide is optional */ }
 
@@ -611,6 +619,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         grants: view.grants,
         capabilityGrants: view.capabilityGrants,
         pending: view.pending,
+        pendingNotices: core.pendingNoticeCount(scope),
         memoryRoots: core.memoryRoots,
         sandboxCoversMemory,
         ledgerSize: view.ledger.length,
