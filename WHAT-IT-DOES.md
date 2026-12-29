@@ -119,7 +119,7 @@ Anything here that writes or executes still runs inside the host sandbox; only t
 `vibe_guard_status` (read state), `vibe_guard_rule` (propose a rule; always asks, never auto).
 
 ## UI
-- Right-sidebar **Vibe Guard tab**: tier switch, ledger, grants, rules, deny-list, domain allowlist, decision log, revoke.
+- Right-sidebar **Vibe Guard tab**: tier switch, ledger, grants, rules, deny-list, domain allowlist, persistent decision log (telemetry-backed, export), reviewer status + reset, "why blocked?" explain, suggested rules, revoke.
 - Chat-box **access dropdown** (new today): host levels + Vibe Guard `auto / ask` in one menu (the `deny` tier is gone — the route rejects it).
 - A tier switch moves the two real knobs (`workspace-write` + approval policy). No fake preset is registered.
 

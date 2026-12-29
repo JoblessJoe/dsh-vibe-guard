@@ -155,6 +155,8 @@ autoReview:
 - **Web research phrase:** if your latest message says e.g. "pls research in the web for X", plain `curl`/`wget` fetches run unprompted **for that turn only**. Uploads, `curl -o file`, `curl | sh`, `ssh`, `git push` and installs are not covered. Only your typed words count.
 - **Rules:** the agent may *propose* a rule; only a confirmed call writes one, using your own wording. `allow` is exact, never a glob; `deny` / `never-read` are permanent until you revoke. Scope is `session` or `project` (a project rule covers every session opened in that checkout). Stored in `~/.dsh/vibe-guard-rules.jsonl`.
 
+- **Tab tools (0.11):** a persistent, filterable **decision log** (from telemetry, survives restarts, JSONL export, redacted), a **reviewer status card** with a user-only reset, a **"why was this blocked?" check** (runs the real classifier and policy, executes nothing), and **suggested rules** from commands you approved repeatedly (accepting one appends an allow line to your rulesheet). Routes: `GET /decisions?persisted=1`, `GET /reviewer`, `POST /reviewer/reset`, `POST /explain`, `GET /suggestions`, `POST /suggestions/accept` under `/api/dsh-vibe-guard/`.
+
 ### Tools it adds
 
 | Tool | Purpose |
@@ -235,7 +237,8 @@ Prior art: [dsh-perm-guard](https://github.com/a903067276-rgb/dsh-perm-guard) (d
 ```bash
 node scripts/build.mjs                 # rebuild lib/ (committed lib/ is what runs)
 node scripts/validate-registration.mjs # run BEFORE any restart
-npm test                               # full suite (node:test + tsx)
+npm test                               # full suite (node:test + tsx); set DSH_SRC=<built harness checkout> for the 4 pipeline specs
+                                       # DSH_SKIP_LIB_CHECK=1 skips the 'lib/ equals a fresh build' check
 ```
 
 More: [WHAT-IT-DOES.md](WHAT-IT-DOES.md) (behavior as built).
