@@ -14,6 +14,8 @@ export type Outcome = 'auto' | 'ask' | 'deny' | 'approved' | 'rejected'
 // an AUDIT provenance only: the trust ledger below still appends exclusively from
 // user-sourced decisions, never from a reviewer verdict.
 export type Provenance = 'user-instruction' | 'approval-click' | 'prior-approvals' | 'class-default' | 'deny-tier' | 'reviewer'
+  // Observe-only rows: the guard stood down for this session (its sandbox is not the preset).
+  | 'guard-inert'
 
 export interface LedgerEntry {
   id: string

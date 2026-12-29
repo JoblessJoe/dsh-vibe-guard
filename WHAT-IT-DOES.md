@@ -19,8 +19,12 @@ approval-model review (below).
 
 ## Defaults — "steer" posture (updated 2026-12-12)
 Goal: less asking than Workspace Write, insurance against small-model blunders (not an adversary).
-- Auto: read-only, workspace writes, `exec`, `ssh`, and destructive inside the workspace.
-- **No bounce:** a flagged call (network, outside-workspace, destructive outside the workspace, secrets, unparseable)
+- **The shipped table (`DEFAULT_TABLE`, `src/policy.ts`):** `read-only`, `workspace-write`, `exec`, **`outside-workspace` and `network` = auto**;
+  `destructive` and `secrets` = ask (→ the reviewer at the auto tier); `rule-write` = ask, never auto. So the reviewer only sees destructive/secrets
+  calls, unparseable commands, and network/outside-workspace calls the classifier flags on their own (a host off the allowlist, a data-carrying fetch);
+  everything else passes on its class, and the host sandbox is the real fence. Stricter postures (`STRICT_TABLE`, or your own `table`) put
+  `network`/`outside-workspace` back to ask. (Open: `git push --force`, installs and other risky network calls are plain `network` = auto today.)
+- **No bounce:** a flagged call (one the table or the classifier sends to ask: destructive outside the workspace, secrets, unparseable, a network host off the allowlist)
   is blocked in the guard's voice from the start — the reviewer's `allow` is what lets the exact command run
   (verdict remembered 10 minutes, so an identical retry auto-passes within the window). No prompt ever reaches you at the `auto` tier.
 - **Catastrophic-looking** calls (`rm -rf /`, `~`, `*`, `mkfs`, `dd if=`, `DROP`, force-push, `docker system prune`…)
@@ -69,13 +73,13 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   against the SAME rules the agent lives by. Char-capped (default 24 000), read at review time
   with an mtime cache; the files are untrusted guidance and never override the user.
 - **Backstop:** 3 consecutive reviewer failures → the session stops auto-reviewing (blocks, no
-  prompts). Per-session cap (default 50) is the runaway guard. Retries of the same blocked command
+  prompts). Per-session cap (default 200) is the runaway guard. Retries of the same blocked command
   reuse the stored verdict (no second model call).
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` — those are how you
   grant authority, so they stay your click.
 - Config `autoReview`: `enabled` (default true; false = every block is rejected), `provider`/`model`
   (default = the session's own route — no second model in VRAM), `timeoutMs` (30s), `classes`,
-  `maxPerSession`, `maxConsecutiveFailures`.
+  `maxPerSession` (default 200), `maxConsecutiveFailures`.
 - `vibe_guard_justify` stays as a manual "review this now" (its verdict rides the retry); with
   auto-review on it is mostly redundant.
 
@@ -103,7 +107,7 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
 The gate classifies `bash`/`pwsh`/`shell`/`terminal` (command), `write`/`edit`/`read` (path), and — since A3 — three
 tools it rewrites to those shapes: `terminal_send` (→ bash), `str_replace_editor` (→ read/write), `apply_patch`
 (→ write on its worst file; Add/Update/Delete/Move-to paths). Every other harness tool passes through `next()`
-with **no audit row**; decided per tool:
+with **no decision row** but a cheap `ungated` event (tool, args hash + size, short summary; one per session+tool per 10 s, skipped calls counted in the next one); decided per tool:
 - **Read-only, left ungated:** `glob`, `grep`, `read_image`, `lsp`, `session_*` queries, `list_mcp_resource*`, `read_mcp_resource`, `cordis_inspect_*`, `list_agents`, `get_goal`, `job_list`, `job_output`, `skill`.
 - **Network, left to the host sandbox:** `web_fetch`, `web_search` (a data-carrying fetch is only caught when issued through bash/curl; S-fetch guard covers the URL-carries-data case in the reviewer path).
 - **State/persistence, left ungated (documented risk):** `schedule_create`/`schedule_edit` (runs a prompt later), `plugin_manager`/`plugin_market` (installing code — the approval waterfall handles plugin_manager, see Plugin manager is free), `create_worktree`, `working_directory`, `todo_write`, `create_goal`/`update_goal`, `plan`, `present`, `ask_user_question`.
@@ -136,5 +140,10 @@ Anything here that writes or executes still runs inside the host sandbox; only t
 - **Telemetry is ON by default** (`telemetry.enabled: false` opts out); commands are stored with obvious secrets masked (`Authorization:`/`Bearer`, `*_KEY|TOKEN|PASSWORD=`, `sk-…`, `ghp_…`, URL passwords) — a heuristic, not a guarantee. Stored in a `0700` directory with a `0600` DB, 30-day retention, never uploaded. The chat says so once per session. Session-less events (UI rulesheet edit, startup) are copied into the logs of the most recent live sessions.
 - **Records per call:** a call the guard re-decides (provisional `ask`, then the final verdict) can leave more than one `decision` record. **Take the LAST record per `id`** (the harness `callId`); telemetry already upserts to one row per `id`. An escalation retry carries `sandbox: <level>`; the chat says so on the call's result, and a user-approved secrets lift always gets a `[vibe-guard]` line.
 - **Notices without a tool call:** if the next turn makes no tool call, the notice stays queued for the next tool result; a new user message writes the still-undelivered ones into the log as a `notices-undelivered` event, and `vibe_guard_status` shows `pendingNotices`.
-- **Not covered:** tools other than `bash`/`pwsh`/`shell`/`terminal`/`write`/`edit`/`read` and the plugin's own rule tools never reach the gate, so they leave no record.
+- **Ungated tools are observed, not decided:** tools the gate does not judge (`web_fetch`, `web_search`, `mcp__*`, `send_message`, …) leave an `ungated` event in telemetry + trajectory: tool, a 12-hex args hash, args size, a ≤200-char summary (url/query/command), and `suppressed` = calls skipped by the 10 s per-(session, tool) rate limit. Full arguments are not stored (cost, and they can be large or secret). They are not decisions and not in the decision list.
+- **Standing down is recorded:** in a session whose sandbox is not workspace-write the guard decides nothing, but every call leaves a `decision` row (`provenance: guard-inert`, outcome `auto`, class `unclassified`, tool + command/path).
+- **Aliased tools keep their name:** `apply_patch`, `terminal_send` and `str_replace_editor` are judged as `write`/`bash`/`read`; the row carries `aliasOf` (the real tool) and, for `apply_patch`, `paths` (every file in the patch). `vibe_guard_escalate` leaves an `ask` row for its target.
+- **Sink health:** `vibe_guard_status` → `telemetry: {alive, written, failed, lastError}`; the first write failure raises a `[vibe-guard]` line and a `telemetry-failure` event. A trajectory write failure is announced the same way. Telemetry `decisions` has `sandbox`, `alias_of`, `paths` columns, and a review event carries the `callId`, so `?review=1` joins by call, not by command text.
+- **Session-less events** reach the 20 most recent live sessions at once and every other listening session at its next user message (`late: true`).
+- **Redaction:** every stored string is capped at 16 KB (`…[truncated N chars]`) before masking, so one huge command cannot stall the host. Masked shapes also include `curl -u`, `mysql -p…`, `sshpass -p`, `openssl -k`, `*_PASS=`/`PASSPHRASE=`, `docker login --password-stdin` fed by `echo`, Google `AIza…`, Stripe `sk_live_…`, and "password is …". Not maskable: a secret that lives in a file the command only names (`curl -H @headers.txt`). `/state` and `/decisions` are masked on the way out too.
 - Needs a host with `appendPluginRecord`; without it telemetry is the only copy (`trajectory-unavailable` event).

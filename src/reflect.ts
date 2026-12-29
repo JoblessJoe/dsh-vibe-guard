@@ -32,6 +32,8 @@ export type Verdict = 'allow' | 'ask'
 
 export interface ReviewInput {
   scope: string
+  /** The harness call this review is for: the join key from a decision row to its review event (R23). */
+  callId?: string
   command: string
   cls: string
   /** The agent's own reason. Untrusted: it is the thing being checked. */

@@ -63,6 +63,12 @@ export class Telemetry {
   readonly dbPath: string
   private db: any = null
   private dead = false
+  /** Rows written / failed since start, so a silently dying sink is visible (R16). */
+  private written = 0
+  private failed = 0
+  private lastError: string | null = null
+  /** Called ONCE, at the first write failure (index.ts raises a chat notice + trajectory event). */
+  onFailure: ((message: string) => void) | null = null
 
   constructor(dbPath?: string, retentionDays: number = DEFAULT_RETENTION_DAYS) {
     this.dbPath = dbPath ?? TELEMETRY_DB
@@ -91,7 +97,10 @@ export class Telemetry {
           outcome     TEXT NOT NULL,
           reason      TEXT,
           provenance  TEXT,
-          latency_ms  INTEGER
+          latency_ms  INTEGER,
+          sandbox     TEXT,
+          alias_of    TEXT,
+          paths       TEXT
         );
         CREATE TABLE IF NOT EXISTS events (
           at      INTEGER NOT NULL,
@@ -112,6 +121,11 @@ export class Telemetry {
       // TABLE IF NOT EXISTS cannot add a PK to a live DB, so the dedupe is a
       // migration step: drop all but the LAST row per id (the final outcome),
       // then a unique index makes it self-enforcing from here on.
+      // R23: columns added after the first release; ALTER only when missing.
+      try {
+        const have = new Set((this.db.prepare('PRAGMA table_info(decisions)').all() as Array<{ name: string }>).map((c) => c.name))
+        for (const c of ['sandbox', 'alias_of', 'paths']) if (!have.has(c)) this.db.exec(`ALTER TABLE decisions ADD COLUMN ${c} TEXT`)
+      } catch (e) { logWarn('telemetry', 'column migration failed (new columns stay empty)', e) }
       try {
         this.db.exec('DELETE FROM decisions WHERE rowid NOT IN (SELECT MAX(rowid) FROM decisions GROUP BY id)')
         this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_id ON decisions (id)')
@@ -147,19 +161,23 @@ export class Telemetry {
       // decision that re-decided the call). INSERT OR IGNORE would keep the
       // provisional first row and lose the final one, so this is an upsert.
       this.db
-        .prepare(`INSERT INTO decisions (id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        .prepare(`INSERT INTO decisions (id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms, sandbox, alias_of, paths)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                   ON CONFLICT(id) DO UPDATE SET
                     at = excluded.at, session = excluded.session, tool = excluded.tool,
                     command = excluded.command, fingerprint = excluded.fingerprint,
                     cls = excluded.cls, outcome = excluded.outcome, reason = excluded.reason,
-                    provenance = excluded.provenance, latency_ms = excluded.latency_ms`)
+                    provenance = excluded.provenance, latency_ms = excluded.latency_ms,
+                    sandbox = excluded.sandbox, alias_of = excluded.alias_of, paths = excluded.paths`)
         .run(d.id, d.at, d.session ?? null, d.tool ?? null, d.command == null ? null : redactText(d.command), d.fingerprint == null ? null : redactText(d.fingerprint),
           d.cls ?? null, d.outcome, d.reason == null ? null : redactText(d.reason), d.provenance ?? null,
-          typeof d.latencyMs === 'number' ? Math.round(d.latencyMs) : null)
+          typeof d.latencyMs === 'number' ? Math.round(d.latencyMs) : null,
+          d.sandbox ?? null, d.aliasOf ?? null, d.paths === undefined ? null : redactText(JSON.stringify(d.paths)))
+      this.written++
     } catch (e) {
       // B9: one bad row must not kill the sink for the whole process — skip it.
       logWarn('telemetry', 'decision write failed — that row was skipped', e)
+      this.noteFailure(e)
     }
   }
 
@@ -175,10 +193,25 @@ export class Telemetry {
       this.db
         .prepare('INSERT INTO events (at, kind, session, detail) VALUES (?, ?, ?, ?)')
         .run(Date.now(), kind, session ?? null, serialized)
+      this.written++
     } catch (e) {
       this.dead = true
       logWarn('telemetry', 'event write failed — telemetry disabled for this process', e)
+      this.noteFailure(e)
     }
+  }
+
+  private noteFailure(e: unknown): void {
+    this.failed++
+    const first = this.lastError === null
+    this.lastError = e instanceof Error ? e.message : String(e)
+    if (!first) return
+    try { this.onFailure?.(`telemetry is failing (${this.lastError}) — the persisted decision log is incomplete from now on`) } catch { /* nothing left */ }
+  }
+
+  /** Sink health for `vibe_guard_status` (R16): a dead sink must not look authoritative. */
+  health(): { alive: boolean; written: number; failed: number; lastError: string | null } {
+    return { alive: this.db !== null && !this.dead, written: this.written, failed: this.failed, lastError: this.lastError }
   }
 
 
@@ -186,8 +219,8 @@ export class Telemetry {
    * C1/C5: persisted decisions (survive a restart), filtered, newest first. Rows
    * are already redacted at write time; `review` (the reviewer's prompt + answer
    * for the same session+command) is re-redacted on the way out.
-   * ponytail: review join is by (session, command) text, not callId — the review
-   * event carries no callId; add one if repeats of one command in a session confuse it.
+   * The review join prefers the callId on the review event (R23); events written
+   * before that fall back to (session, command) text.
    */
   query(f: { session?: string; outcome?: string; cls?: string; since?: number; until?: number; limit?: number; withReview?: boolean } = {}): Array<Record<string, unknown>> {
     if (this.db === null || this.dead) return []
@@ -200,13 +233,15 @@ export class Telemetry {
       if (f.since !== undefined) { where.push('at >= ?'); args.push(f.since) }
       if (f.until !== undefined) { where.push('at <= ?'); args.push(f.until) }
       const limit = Math.min(Math.max(1, Math.floor(f.limit ?? 200)), 5000)
-      const rows = this.db.prepare(`SELECT id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms AS latencyMs
+      const rows = this.db.prepare(`SELECT id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms AS latencyMs, sandbox, alias_of AS aliasOf, paths
         FROM decisions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY at DESC LIMIT ${limit}`).all(...args) as Array<Record<string, any>>
       if (f.withReview !== true) return rows
+      // R23: join on the callId the review event carries; older events (no callId) fall back to the command text.
+      const byId = this.db.prepare(`SELECT detail FROM events WHERE kind = 'review' AND session = ? AND json_extract(detail, '$.callId') = ? ORDER BY at DESC LIMIT 1`)
       const rev = this.db.prepare(`SELECT detail FROM events WHERE kind = 'review' AND session = ? AND json_extract(detail, '$.command') = ? AND at <= ? ORDER BY at DESC LIMIT 1`)
       for (const r of rows) {
         try {
-          const e = rev.get(r.session, r.command, r.at + 60_000) as { detail?: string } | undefined
+          const e = (byId.get(r.session, r.id) ?? rev.get(r.session, r.command, r.at + 60_000)) as { detail?: string } | undefined
           if (e?.detail) r.review = redactValue(JSON.parse(e.detail))
         } catch { /* no review for this row */ }
       }

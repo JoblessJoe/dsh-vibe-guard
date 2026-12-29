@@ -52,7 +52,7 @@ Two layers, each doing what it is best at.
 
 - **Reads the whole command**, never just the start. `a && rm -rf x` is judged by its worst part. Anything it cannot parse is treated as unknown and never auto-passes.
 - **Lets safe work through:** reads, project edits, `npm test`.
-- **No bounce, no pause-and-retry.** A flagged call (network, outside-workspace, destructive outside the workspace, secrets, unparseable) goes straight to the reviewer: allow runs it, anything else is blocked in the plugin's voice — the agent is never told "the user rejected" when you never saw anything.
+- **No bounce, no pause-and-retry.** A flagged call (destructive outside the workspace, secrets, unparseable, a network host off the allowlist; with a stricter table also network/outside-workspace) goes straight to the reviewer: allow runs it, anything else is blocked in the plugin's voice — the agent is never told "the user rejected" when you never saw anything.
 - **Your deny rules are the only wall.** They block outright and are never reviewable; everything else, including secrets and calls that look catastrophic, reaches the reviewer.
 - **Never blocks the agent's memory notes**, so nothing is lost to a policy fence.
 - **Shows why.** Every decision is logged in the sidebar tab.
@@ -83,9 +83,9 @@ tool call -> classify (full command, no prefix match)
 | `read-only` | auto | `ls`, `cat`, `grep`, `git status/diff` |
 | `workspace-write` | auto | write/edit inside the workspace |
 | `exec` | auto | parsed commands that cross no boundary |
-| `network` | reviewer decides | `curl`, `ssh`, `pip/npm install`, `git push` |
-| `outside-workspace` | reviewer decides | writes, `cp`/`mv`, redirects outside |
-| `destructive` | auto inside, reviewer outside | `rm`, `git reset --hard`, `chmod -R` |
+| `network` | auto (a host off the allowlist or a data-carrying fetch is still flagged) | `curl`, `ssh`, `pip/npm install`, `git push` |
+| `outside-workspace` | auto (the host sandbox is the fence) | writes, `cp`/`mv`, redirects outside |
+| `destructive` | auto inside the workspace, reviewer outside | `rm`, `git reset --hard`, `chmod -R` |
 | `secrets` | reviewer decides | `~/.ssh`, `*.env`, token/credential files (BUG-54: no hard deny) |
 | `rule-write` | ask, never auto | the `vibe_guard_rule` tool |
 
@@ -106,7 +106,7 @@ With the guard on, **you are never asked to approve a tool call.** Every approva
 - **User-named projects are never blocked:** when your own messages name a project ("pls change the code in project X"), reads and writes inside it pass without review or prompt — your typed request is the authority. Negated mentions ("do NOT touch X") never count, generic directory names (`src`, `build`, `docs`…) don't name anything, and your deny rules still win.
 - **PROJECT RULES (opt-in, `autoReview.projectRules`):** the reviewer also reads the project's own rules files — the session workspace's `AGENTS.md` plus any `files` you list — so it judges against the SAME rules the agent lives by, instead of a hardcoded sheet. Total injected text is char-capped (default 24 000) and read at review time with an mtime cache, so a rules-file edit reaches the next review without a restart. The files are framed as untrusted guidance and are **snapshotted when the session's first message arrives** (the agent can edit its own `AGENTS.md`, so a live read would let it write its own pre-approvals); an edit applies from the next session. A project file can add restrictions but never lift a deny line.
 - **The agent helps maintain it:** the agent is told the rulesheet exists and that you can edit it at any time. When a call was blocked by a rule you no longer want — or you state a new standing preference ("committing is always fine", "never read table X in the db") — the agent **proposes the exact rule edit** and applies it only after you confirm. It never writes a rule from its own prose alone.
-- **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 50 per session is the runaway guard.
+- **Backstop:** 3 failures in a row stop auto-review for the session (blocks, no prompts); a cap of 200 per session is the runaway guard.
 - **Frequency is yours:** `sampleRate` (0–1) says what fraction of flagged calls actually get a review; a skipped one blocks like any unreviewed refusal. With the reviewer ON it judges **every** flagged call, whatever its class — `classes` only shapes the deterministic tier (auto/ask/deny) and is shown in the tab. Defaults = every flagged call, up to the caps.
 - **Route per session:** `provider`/`model` pin reviews on a spare model; a single session can be pinned elsewhere via `POST /api/dsh-vibe-guard/review-route` (cleared with an empty body). At startup a configured provider/model that the host's registry does not offer is a logged warning.
 - **Still reaches you:** rule confirmations and explicit `vibe_guard_escalate` calls — those are how you *grant* authority, so they must be your click, not the model's.
@@ -129,7 +129,7 @@ autoReview:
                            # 1 = every flagged call (default, today's behavior);
                            # 0 = the reviewer never fires; a skipped call blocks
                            # like any unreviewed deterministic refusal.
-  maxPerSession: 50
+  maxPerSession: 200
   maxConsecutiveFailures: 3
   rulesheet:               # standing rules the reviewer checks before judging
     # The built-in floor is small and universal (memory, user-data purge,
