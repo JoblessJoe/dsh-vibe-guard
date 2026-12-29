@@ -55,6 +55,10 @@ const topFingerprints = rows(
   `SELECT fingerprint, cls, outcome, COUNT(*) n FROM decisions
    WHERE at >= ? AND fingerprint != '' GROUP BY fingerprint, cls, outcome
    ORDER BY n DESC LIMIT 15`, since)
+const suggestedRules = rows(
+  `SELECT fingerprint, MAX(command) command, cls, COUNT(*) n FROM decisions
+   WHERE at >= ? AND outcome = 'auto' AND provenance = 'approval-click' AND fingerprint != ''
+   GROUP BY fingerprint, cls HAVING COUNT(*) >= ? ORDER BY n DESC LIMIT 20`, since, Number(arg('min-approvals', 3)))
 const askResolution = rows(
   `SELECT e.detail, COUNT(*) n FROM events e WHERE e.at >= ? AND e.kind = 'ask-outcome'
    GROUP BY e.detail ORDER BY n DESC LIMIT 20`, since)
@@ -95,7 +99,7 @@ const daily = rows(
 const result = {
   dbPath, since: new Date(since).toISOString(), now: new Date().toISOString(),
   overview: { total: overview.n, firstAt: overview.firstAt, lastAt: overview.lastAt },
-  outcomes, classes, topFingerprints, askResolution, reviewer, reviewerTotals, events,
+  outcomes, classes, topFingerprints, suggestedRules, askResolution, reviewer, reviewerTotals, events,
   tierChanges, ruleWrites, sessions, byTool, daily,
   gateLatencyMs: { n: latencies.length, p50: pct(latencies, 50), p90: pct(latencies, 90), p99: pct(latencies, 99), max: Math.max(0, ...latencies) },
 }
@@ -116,6 +120,7 @@ if (asJson) {
   table('Outcomes', outcomes, ['outcome', 'n'])
   table('Class × outcome', classes, ['cls', 'outcome', 'n'])
   table('Top fingerprints (repeated = trust candidates)', topFingerprints, ['fingerprint', 'cls', 'outcome', 'n'])
+  table('Suggested rules (approved by click >= --min-approvals, default 3)', suggestedRules, ['command', 'cls', 'n'])
   table('Ask resolution (user clicks / plugin decisions)', askResolution, ['detail', 'n'])
   table('Reviewer verdicts', reviewer, ['verdict', 'n', 'avgMs', 'minMs', 'maxMs', 'tokIn', 'tokOut', 'tokTotal', 'tokCacheRead'])
   table('Events', events, ['kind', 'n'])

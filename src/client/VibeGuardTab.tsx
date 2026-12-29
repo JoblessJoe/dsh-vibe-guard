@@ -1,12 +1,13 @@
 /** Vibe Guard right-sidebar tab body: ledger, grants, deny-list, allowlist, decisions. */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode, CSSProperties } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { Grant, LedgerEntry, Tier, VibeGuardState, VibeGuardView } from './face.ts'
 import { NS } from './locales.ts'
+import type { VibeGuardHost } from './face.ts'
 
 /** Injected face for the tab body: the session store plus the host actions. */
 export interface VibeGuardTabInjected {
@@ -18,6 +19,8 @@ export interface VibeGuardTabInjected {
   revoke: (fingerprint: string) => Promise<boolean>
   /** Replace the user's editable rulesheet sections through the host. */
   saveRulesheet: (next: { allow: string[]; deny: string[]; environment: string[] }) => Promise<boolean>
+  /** Route access for the C1-C5 tools. */
+  host: VibeGuardHost
 }
 
 export type VibeGuardTabProps =
@@ -134,13 +137,133 @@ function RulesheetSection({ saved, saveRulesheet, t }: {
   )
 }
 
+
+type T = VibeGuardTabProps['t']
+const OUTCOMES = ['auto', 'ask', 'deny'] as const
+
+/** C1/C5: persisted decision log (telemetry-backed) with filters, expandable rows, JSONL export. */
+function PersistedLog({ host, t }: { host: VibeGuardHost; t: T }): ReactNode {
+  const [outcome, setOutcome] = useState('')
+  const [cls, setCls] = useState('')
+  const [rows, setRows] = useState<any[] | null>(null)
+  const [state, setState] = useState<'idle' | 'failed' | 'off'>('idle')
+  const [open, setOpen] = useState<string | null>(null)
+  const qs = (extra = ''): string => `decisions?persisted=1&session=${encodeURIComponent(host.session)}${outcome ? `&outcome=${outcome}` : ''}${cls ? `&cls=${encodeURIComponent(cls)}` : ''}${extra}`
+  const load = (): void => {
+    host.get(qs('&limit=100&review=1')).then(b => { setRows(b.decisions ?? []); setState(b.telemetry === false ? 'off' : 'idle') }).catch(() => setState('failed'))
+  }
+  useEffect(load, [host.session, outcome, cls])
+  return (
+    <Section title={t('persist.title')} hint={t('persist.hint')}>
+      <div style={S.line}>
+        <select aria-label={t('persist.outcome')} value={outcome} onChange={e => setOutcome(e.target.value)}>
+          <option value="">{t('persist.outcome')}: {t('persist.all')}</option>
+          {OUTCOMES.map(o => <option key={o} value={o}>{o}</option>)}
+        </select>
+        <input aria-label={t('persist.cls')} placeholder={t('persist.cls')} value={cls} onChange={e => setCls(e.target.value)} style={S.rsArea} size={10} />
+        <button type="button" style={S.saveBtn} onClick={load}>{t('persist.reload')}</button>
+        <a style={S.meta} href={host.url(qs('&format=jsonl&limit=5000'))} download>{t('persist.export')}</a>
+      </div>
+      {state === 'failed' && <span style={S.errText}>{t('persist.failed')}</span>}
+      {state === 'off' && <p style={S.muted}>{t('persist.off')}</p>}
+      {rows !== null && rows.length === 0 && state === 'idle' && <p style={S.muted}>{t('persist.empty')}</p>}
+      <ul style={S.list}>
+        {(rows ?? []).map(r => (
+          <li key={r.id} style={S.line}>
+            <button type="button" style={S.saveBtn} aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>
+              <span style={S.outcome}>{r.outcome}</span> <code style={S.code}>{r.cls}</code> {fmtTime(r.at)}
+            </button>
+            <span style={S.command}><code style={S.code}>{open === r.id ? r.command : String(r.command ?? '').slice(0, 80)}</code></span>
+            {open === r.id && (
+              <span style={S.meta}>
+                {t('decision.reason')}: {r.reason} · {t('decision.provenance')}: {r.provenance}
+                {r.review ? <pre style={S.code}>{t('persist.review')}:{'\n'}{String(r.review.prompt ?? r.review.error ?? '')}{'\n→ '}{String(r.review.answer ?? '')}</pre> : null}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
+/** C2: reviewer backstop card + user-sourced reset. */
+function ReviewerCard({ host, t }: { host: VibeGuardHost; t: T }): ReactNode {
+  const [r, setR] = useState<any>(undefined)
+  const load = (): void => { host.get(`reviewer?session=${encodeURIComponent(host.session)}`).then(b => setR(b.reviewer)).catch(() => setR(null)) }
+  useEffect(load, [host.session])
+  const reset = (): void => { host.post('reviewer/reset', { session: host.session }).then(b => setR(b.reviewer ?? r)).catch(() => {}) }
+  return (
+    <Section title={t('reviewer.title')}>
+      {!r ? <p style={S.muted}>{t('reviewer.none')}</p> : (
+        <div style={S.line}>
+          <span style={S.meta}>{r.failures}/{r.maxFailures} {t('reviewer.streak')} · {r.used}/{r.cap} {t('reviewer.cap')} · {r.tripped ? t('reviewer.tripped', { s: String(Math.ceil(r.halfOpenInMs / 1000)) }) : t('reviewer.ok')}</span>
+          <button type="button" style={S.dangerBtn} onClick={reset}>{t('reviewer.reset')}</button>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+/** C3: dry-run — real classifier + policy, nothing executed. */
+function Explain({ host, t }: { host: VibeGuardHost; t: T }): ReactNode {
+  const [cmd, setCmd] = useState('')
+  const [res, setRes] = useState<any>(null)
+  const [failed, setFailed] = useState(false)
+  const run = (): void => {
+    setFailed(false)
+    host.post('explain', { command: cmd, session: host.session }).then(b => { if (b.ok) setRes(b); else { setRes(null); setFailed(true) } }).catch(() => setFailed(true))
+  }
+  return (
+    <Section title={t('explain.title')} hint={t('explain.hint')}>
+      <textarea style={S.rsArea} rows={2} placeholder={t('explain.placeholder')} value={cmd} onChange={e => setCmd(e.target.value)} />
+      <div style={S.line}>
+        <button type="button" style={S.saveBtn} disabled={cmd.trim() === ''} onClick={run}>{t('explain.run')}</button>
+        {failed && <span style={S.errText}>{t('explain.failed')}</span>}
+      </div>
+      {res && (
+        <p style={S.meta}>
+          {t('explain.class')}: <code style={S.code}>{res.cls}</code> · {t('explain.outcome')}: <span style={S.outcome}>{res.mode}</span> · {t('decision.provenance')}: {res.provenance}
+          <br />{res.reason}
+        </p>
+      )}
+    </Section>
+  )
+}
+
+/** C4: fingerprints the user keeps approving, one click from a reviewer allow rule. */
+function Suggestions({ host, t }: { host: VibeGuardHost; t: T }): ReactNode {
+  const [list, setList] = useState<any[]>([])
+  const load = (): void => { host.get('suggestions').then(b => setList(b.suggestions ?? [])).catch(() => setList([])) }
+  useEffect(load, [host.session])
+  const accept = (fingerprint: string): void => { host.post('suggestions/accept', { fingerprint }).then(load).catch(() => {}) }
+  return (
+    <Section title={t('suggest.title')} hint={t('suggest.hint')}>
+      {list.length === 0 ? <p style={S.muted}>{t('suggest.empty')}</p> : (
+        <ul style={S.list}>
+          {list.map(s => (
+            <li key={s.fingerprint} style={S.line}>
+              <span style={S.command}><code style={S.code}>{s.command}</code> <span style={S.meta}>{t('suggest.times', { n: String(s.n) })}</span></span>
+              <button type="button" style={S.saveBtn} onClick={() => accept(s.fingerprint)}>{t('suggest.accept')}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  )
+}
+
+function VibeGuardTools({ host, t }: { host: VibeGuardHost; t: T }): ReactNode {
+  return <><ReviewerCard host={host} t={t} /><Explain host={host} t={t} /><Suggestions host={host} t={t} /><PersistedLog host={host} t={t} /></>
+}
+
 /**
  * Render one Session's Vibe Guard page.
  * @param props - the session store, the host actions and localized copy.
  * @returns the class counts and the sections. (Tier switching lives in the
  * chat-box dropdown, not here — the tab is read/revoke only.)
  */
-export function VibeGuardTab({ useVibeGuard, revoke, saveRulesheet, t }: VibeGuardTabProps): ReactNode {
+export function VibeGuardTab({ useVibeGuard, revoke, saveRulesheet, host, t }: VibeGuardTabProps): ReactNode {
   const state = useVibeGuard(s => s)
   const view: VibeGuardView | null = state.view
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
@@ -269,6 +392,8 @@ export function VibeGuardTab({ useVibeGuard, revoke, saveRulesheet, t }: VibeGua
             ))}
           </ul>}
       </Section>
+
+      <VibeGuardTools host={host} t={t} />
 
       <Section title={t('section.decisions')}>
         {decisions.length === 0

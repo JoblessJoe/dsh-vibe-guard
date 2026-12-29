@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const lib = join(root, 'lib')
+const lib = process.env.DSH_BUILD_OUT ?? join(root, 'lib') // tests/lib-fresh.spec.ts builds elsewhere to compare
 const pkgName = (await import(join(root, 'package.json'), { with: { type: 'json' } })).default.name
 
 // Everything @deepseek-ai/* and react is provided by the dsh runtime (module

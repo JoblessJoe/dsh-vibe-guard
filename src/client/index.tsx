@@ -175,6 +175,7 @@ export function apply(ctx: ClientContext): void {
 
   const tabInject = (sessionId: SessionId): VibeGuardTabInjected => ({
     hooks: { vibeGuard: storeFor(sessionId, t) },
+    host: { session: sessionId, get: getJson, post: postJson, url: api },
     // C1/C3: a network failure must resolve to `false`, never throw — the tab's
     // failure feedback (`if (!(await revoke(...))) setFailed(...)`) is skipped
     // entirely by a throw.

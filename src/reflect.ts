@@ -544,6 +544,23 @@ export class Reflector {
     else this.reserved.delete(scope)
   }
 
+  /** C2: the backstop state of one session, for the status card. */
+  status(scope: string, now = Date.now()): { failures: number; maxFailures: number; used: number; cap: number; tripped: boolean; halfOpenInMs: number | null } {
+    const failures = this.failures.get(scope) ?? 0
+    const tripped = this.failureTripped(scope, now)
+    return {
+      failures, maxFailures: this.maxConsecutiveFailures, used: this.reviews.get(scope) ?? 0, cap: this.maxPerSession, tripped,
+      halfOpenInMs: tripped ? Math.max(0, FAILURE_COOLDOWN_MS - (now - (this.lastFailure.get(scope) ?? 0))) : null,
+    }
+  }
+
+  /** C2: user-sourced reset of the failure streak and the spent-slot count (in-flight reservations stay). */
+  reset(scope: string): void {
+    this.failures.delete(scope)
+    this.lastFailure.delete(scope)
+    this.reviews.delete(scope)
+  }
+
   /** Reviewer failure tracking: success resets the streak, a failure extends it. */
   noteFailure(scope: string): void {
     setCapped(this.failures, scope, (this.failures.get(scope) ?? 0) + 1)

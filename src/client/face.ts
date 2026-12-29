@@ -138,3 +138,12 @@ export interface VibeGuardState {
   view: VibeGuardView | null
   error: string | null
 }
+
+/** Host route access for the tab's tools (decision log, reviewer card, dry-run, suggestions). */
+export interface VibeGuardHost {
+  session: string
+  get: (path: string) => Promise<any>
+  post: (path: string, body: unknown) => Promise<any>
+  /** A same-origin URL (export download link). */
+  url: (path: string) => string
+}

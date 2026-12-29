@@ -13,6 +13,8 @@
 import type { VibeGuard } from './guard.ts'
 import type { Tier } from './tier.ts'
 import type { RulesheetFile } from './rulesheet-store.ts'
+import { classify, resolvePath } from './classifier.ts'
+import { redactText, redactValue } from './redact.ts'
 
 /** Same marker as gate.ts CHAT_TAG (kept literal: gate.ts imports the guard, not the routes). */
 const CHAT_TAG_R = '[vibe-guard]'
@@ -114,7 +116,112 @@ export function buildRoutes(
         const url = new URL(request.url)
         const session = url.searchParams.get('session') ?? 'current'
         if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
-        return json(guard.audit.view(session))
+        // C1/C5: `persisted=1` reads the telemetry DB (survives restarts) with filters;
+        // `format=jsonl` downloads it. Rows are redacted at write time and again here.
+        if (url.searchParams.get('persisted') !== '1') return json(guard.audit.view(session))
+        const q = url.searchParams
+        const num = (k: string): number | undefined => { const n = Number(q.get(k)); return q.get(k) !== null && Number.isFinite(n) ? n : undefined }
+        const sess = q.get('session')
+        const rows = redactValue(guard.telemetry?.query({
+          session: sess !== null && sess !== 'current' ? sess : undefined,
+          outcome: q.get('outcome') ?? undefined, cls: q.get('cls') ?? undefined,
+          since: num('since'), until: num('until'), limit: num('limit'), withReview: q.get('review') === '1',
+        }) ?? [])
+        if (q.get('format') === 'jsonl') {
+          return new Response(rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''), {
+            headers: { 'content-type': 'application/x-ndjson', 'content-disposition': 'attachment; filename="vibe-guard-decisions.jsonl"' },
+          })
+        }
+        return json({ ok: true, telemetry: guard.telemetry !== null, decisions: rows })
+      },
+    },
+    {
+      // C2: reviewer backstop status (read-only) …
+      path: '/api/dsh-vibe-guard/reviewer',
+      methods: ['GET'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        const session = new URL(request.url).searchParams.get('session') ?? 'current'
+        if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
+        return json({ ok: true, reviewer: guard.reflect?.status(session) ?? null })
+      },
+    },
+    {
+      // … and its user-sourced reset: the only state change here, and it is emitted
+      // (telemetry + trajectory + a notice to the agent) like every other one.
+      path: '/api/dsh-vibe-guard/reviewer/reset',
+      methods: ['POST'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        if (guard.reflect === null) return json({ ok: false, code: 'noReviewer' }, 400)
+        const body = await request.json().catch(() => ({})) as { session?: unknown }
+        const session = String(body.session ?? 'current')
+        if (!sessionKeyOk(session) || session === 'current') return json({ ok: false, code: 'invalidSession' }, 400)
+        const before = guard.reflect.status(session)
+        guard.reflect.reset(session)
+        guard.backstopNoted.delete(session)
+        guard.emit('reviewer-reset', session, { before, via: 'ui' },
+          `${CHAT_TAG_R} the user reset the reviewer backstop (was ${before.failures} failures in a row, ${before.used}/${before.cap} reviews) — auto-review is available again.`)
+        return json({ ok: true, reviewer: guard.reflect.status(session) })
+      },
+    },
+    {
+      // C3: dry-run. Runs the REAL classifier + policy on pasted text. Nothing is executed,
+      // no reviewer call, no state touched (the live gate also has host-side steps — memory
+      // roots, tier stand-down, reviewer — so `mode: ask` means "would go to the reviewer").
+      path: '/api/dsh-vibe-guard/explain',
+      methods: ['POST'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        const body = await request.json().catch(() => ({})) as { command?: unknown; session?: unknown }
+        const command = typeof body.command === 'string' ? body.command : ''
+        if (command.trim() === '' || command.length > 20_000) return json({ ok: false, code: 'invalidCommand' }, 400)
+        const session = String(body.session ?? 'current')
+        if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
+        const root = guard.sessionRoot?.(session) ?? process.cwd()
+        const call = classify('bash', { command }, root, (p) => resolvePath(p))
+        const res = guard.policy.resolve({
+          cls: call.cls, fingerprint: call.fingerprint, scope: session, host: call.hosts[0] ?? null, hosts: call.hosts,
+          tool: 'bash', command: call.summary, path: call.paths[0] ?? null, ruleAction: call.fingerprint,
+          commandPart: call.commandPart, opaque: call.opaque, insideWorkspace: call.insideWorkspace,
+          project: guard.sessionRoot?.(session) ?? undefined,
+        })
+        return json(redactValue({
+          ok: true, root, cls: call.cls, summary: call.summary, fingerprint: call.fingerprint, paths: call.paths,
+          hosts: call.hosts, opaque: call.opaque, insideWorkspace: call.insideWorkspace,
+          memoryWrite: guard.isMemoryWrite(call),
+          mode: res.mode, reason: res.agentReason ?? res.reason, provenance: res.provenance, hint: res.hint ?? null,
+        }))
+      },
+    },
+    {
+      // C4: approved-≥N-times fingerprints from telemetry (read-only) …
+      path: '/api/dsh-vibe-guard/suggestions',
+      methods: ['GET'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        const min = Number(new URL(request.url).searchParams.get('min') ?? 3)
+        return json({ ok: true, suggestions: redactValue(guard.telemetry?.suggestions(Number.isFinite(min) ? min : 3) ?? []) })
+      },
+    },
+    {
+      // … and accept = the user adds an allow line to the reviewer rulesheet, through the same
+      // store + emit as the rulesheet editor. Only a fingerprint that IS currently suggested.
+      path: '/api/dsh-vibe-guard/suggestions/accept',
+      methods: ['POST'],
+      handle: async (request) => {
+        if (crossSite(request) || foreignOrigin(request)) return json({ ok: false, code: 'crossSite' }, 403)
+        const body = await request.json().catch(() => ({})) as { fingerprint?: unknown }
+        const hit = guard.telemetry?.suggestions(3).find((s) => s.fingerprint === body.fingerprint)
+        if (hit === undefined) return json({ ok: false, code: 'notSuggested' }, 404)
+        const cur = guard.rulesheets.view()
+        const line = `The user routinely approves this exact command (approved ${hit.n}×): ${redactText(hit.command)}`
+        if (cur.allow.includes(line)) return json({ ok: true, rulesheet: cur })
+        const res = guard.rulesheets.save({ ...cur, allow: [...cur.allow, line] })
+        if (!res.ok) return json({ ok: false, code: res.code }, 400)
+        guard.emit('rulesheet-edit', null, { allow: res.user.allow, deny: res.user.deny, environment: res.user.environment, via: 'suggestion' })
+        guard.notifyAll(`${CHAT_TAG_R} the user added a reviewer allow rule from repeated approvals — it applies from the next review.`)
+        return json({ ok: true, rulesheet: res.user })
       },
     },
     {
