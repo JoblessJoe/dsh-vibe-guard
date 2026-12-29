@@ -20,6 +20,10 @@ import type { UserTextTracker } from './user-text.ts'
 import type { Trajectory } from './trajectory.ts'
 import { CALL_MAP_CAP, setCapped } from './consts.ts'
 import { logWarn } from './log.ts'
+import { createHash } from 'node:crypto'
+
+/** One `ungated` record per (session, tool) per this long (R15). */
+const UNGATED_EVERY_MS = 10_000
 
 /** Tools whose arguments carry a command string. */
 export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
@@ -83,6 +87,14 @@ export class VibeGuard {
    * Drained by the post-execute rewriter. Capped per session and overall.
    */
   readonly notices = new Map<string, string[]>()
+  /**
+   * callId → what the gate knows about the call that a decision row cannot carry on its own:
+   * the harness tool it really was (`apply_patch` → `write`) and every path it touches (R13).
+   * Merged into the row by the audit sink, so every site that records a decision gets it.
+   */
+  readonly callMeta = new Map<string, { aliasOf?: string; paths?: string[] }>()
+  /** `scope\0tool` → last "ungated" record time + calls skipped since (R15 rate limit). */
+  private readonly ungatedSeen = new Map<string, { at: number; suppressed: number }>()
   /** Sessions already told the guard is inert for them (once each). */
   readonly inertNoted = new Set<string>()
   /** Sessions already told their reviewer backstop tripped (once each). */
@@ -100,9 +112,13 @@ export class VibeGuard {
         // Session-less (UI rulesheet edit, startup, a tier pick before a session exists):
         // no single session log owns it, so write it into the most recent sessions that
         // are listening for global notices — otherwise it exists in telemetry only.
+        // Every other listening session gets it at its next user message (catchUpGlobalEvents, R24).
+        const id = ++this.globalEventSeq
+        this.globalEvents.push({ id, at: Date.now(), kind, detail })
+        if (this.globalEvents.length > 50) this.globalEvents.shift()
         const targets = [...this.seenGlobal.keys()].slice(-20)
         if (targets.length === 0) this.trajectory?.record('event', null, { kind, ...detail, global: true })
-        for (const t of targets) this.trajectory?.record('event', t, { kind, ...detail, global: true })
+        for (const t of targets) { this.trajectory?.record('event', t, { kind, ...detail, global: true }); this.eventSeen.set(t, id) }
       } else this.trajectory?.record('event', scope, { kind, ...detail })
     } catch (e) { logWarn('trajectory', `event "${kind}" failed`, e) }
     if (notice !== undefined && scope !== null && scope !== '' && scope !== 'current') this.notify(scope, notice)
@@ -151,6 +167,56 @@ export class VibeGuard {
     try { this.trajectory?.record('event', scope, { kind: 'notices-undelivered', count: texts.length, notices: texts }) } catch (e) { logWarn('trajectory', 'notices-undelivered failed', e) }
   }
 
+  /** Recent session-less events + which of them each session's log already holds (R24). */
+  private globalEvents: Array<{ id: number; at: number; kind: string; detail: Record<string, unknown> }> = []
+  private globalEventSeq = 0
+  private eventSeen = new Map<string, number>()
+
+  /**
+   * Write the session-less events this session's log missed (it was not among the 20 most
+   * recent listeners when they fired) into its trajectory, marked `late`. A session only gets
+   * events from after it started listening.
+   */
+  catchUpGlobalEvents(scope: string): void {
+    const seen = this.eventSeen.get(scope)
+    if (seen === undefined) return
+    let last = seen
+    for (const e of this.globalEvents) {
+      if (e.id <= seen) continue
+      try { this.trajectory?.record('event', scope, { kind: e.kind, ...e.detail, global: true, late: true, eventAt: e.at }) } catch (err) { logWarn('trajectory', `late event "${e.kind}" failed`, err) }
+      last = e.id
+    }
+    this.eventSeen.set(scope, last)
+  }
+
+  /**
+   * An ungated tool call (web_fetch, mcp__*, send_message, …): the guard does not decide these, but
+   * the user must still be able to see that they ran (R15). One cheap `ungated` event per
+   * (session, tool) per ~10 s — tool, args hash + size, a short summary — and the calls skipped in between are counted
+   * in the next record. Events, not decision rows: they must not crowd the decision log.
+   */
+  observeUngated(scope: string, tool: string, args: unknown, now = Date.now()): void {
+    try {
+      const key = `${scope}\0${tool}`
+      const prev = this.ungatedSeen.get(key)
+      if (prev !== undefined && now - prev.at < UNGATED_EVERY_MS) { prev.suppressed++; return }
+      if (this.ungatedSeen.size >= CALL_MAP_CAP) {
+        const oldest = this.ungatedSeen.keys().next()
+        if (!oldest.done) this.ungatedSeen.delete(oldest.value)
+      }
+      this.ungatedSeen.set(key, { at: now, suppressed: 0 })
+      let json = ''
+      try { json = JSON.stringify(args ?? null) ?? '' } catch { json = String(args) }
+      const a = (args ?? {}) as Record<string, unknown>
+      const pick = [a.url, a.query, a.command, a.path, a.name, a.text, a.prompt].find((v) => typeof v === 'string' && v !== '')
+      this.emit('ungated', scope, {
+        tool, argsHash: createHash('sha256').update(json.length > 1_000_000 ? json.slice(0, 1_000_000) : json).digest('hex').slice(0, 12),
+        argsSize: json.length, summary: typeof pick === 'string' ? pick.slice(0, 200) : '',
+        ...(prev !== undefined && prev.suppressed > 0 ? { suppressed: prev.suppressed } : {}),
+      })
+    } catch (e) { logWarn('guard', 'ungated observe failed', e) }
+  }
+
   /** Notices every session must see once (rulesheet edit, default-tier change, …). */
   private globalNotices: Array<{ id: number; text: string }> = []
   private globalSeq = 0
@@ -167,9 +233,10 @@ export class VibeGuard {
     if (this.seenGlobal.has(scope)) return
     if (this.seenGlobal.size >= CALL_MAP_CAP) {
       const oldest = this.seenGlobal.keys().next()
-      if (!oldest.done) this.seenGlobal.delete(oldest.value)
+      if (!oldest.done) { this.seenGlobal.delete(oldest.value); this.eventSeen.delete(oldest.value) }
     }
     this.seenGlobal.set(scope, this.globalSeq)
+    this.eventSeen.set(scope, this.globalEventSeq)
   }
 
   /** Drain this session's queue plus the global notices it has not seen (consumed once). */
@@ -285,7 +352,9 @@ export class VibeGuard {
     this.policy = new Policy(this.ledger, this.network, this.capabilities, table, this.rules)
     // ONE choke point for every decision (allow, deny, ask): telemetry row +
     // trajectory record. Both are read lazily so they can be attached later.
-    this.audit.sink = (d) => {
+    this.audit.sink = (d0) => {
+      const meta = this.callMeta.get(d0.id)
+      const d = meta === undefined ? d0 : { ...d0, ...meta }
       try { this.telemetry?.decision(d) } catch (e) { logWarn('telemetry', 'decision write failed', e) }
       try { this.trajectory?.record('decision', d.session, { ...d }) } catch (e) { logWarn('trajectory', 'decision record failed', e) }
     }

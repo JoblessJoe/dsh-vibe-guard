@@ -360,6 +360,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
       core.emit('review', input.scope, {
         provider: route.provider ?? null, model: route.model ?? null,
         tokens: u === undefined ? null : { input: u.inputTokens, output: u.outputTokens },
+        ...(input.callId !== undefined ? { callId: input.callId } : {}),
         command: input.command, cls: input.cls, system: REVIEW_SYSTEM, prompt, answer: text,
         verdict: typeof detail === 'string' ? detail : detail.v,
       })
@@ -367,6 +368,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     } catch (e) {
       core.emit('review', input.scope, {
         provider: route.provider ?? null, model: route.model ?? null,
+        ...(input.callId !== undefined ? { callId: input.callId } : {}),
         command: input.command, cls: input.cls, prompt, error: String(e),
       })
       // Our own timeout, not a caller cancel: say so, instead of a bare AbortError.
@@ -442,7 +444,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   const trajectory = new Trajectory(
     (sessionId) => { try { return (ctx as any).sessions?.get?.(sessionId) } catch { return undefined } },
     null,
-    (m) => { const l = (ctx as any).logger; if (typeof l?.warn === 'function') l.warn(m); else console.warn(m) },
+    (m) => {
+      const l = (ctx as any).logger; if (typeof l?.warn === 'function') l.warn(m); else console.warn(m)
+      core.notifyAll(m) // R16: a failing trajectory sink is announced once, in the chat, not only in the server log
+    },
   )
   core.trajectory = trajectory
   void loadAppendRecord().then((fn) => {
@@ -472,6 +477,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     if (sessionId === '') return
     const stored = userText.record(sessionId, event.data)
     core.touchSession(sessionId) // global notices (rulesheet edits, …) count from here on
+    core.catchUpGlobalEvents(sessionId) // R24: session-less events this log missed
     core.flushPendingNotices(sessionId) // B2: notices the last turn never delivered go into the trajectory
     pinProjectRules(sessionId)
     // Telemetry is ON by default and stores commands: say so, once per session, in the chat.
@@ -633,7 +639,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         // Where the transparency records went: a nonzero `dropped` means decisions are
         // in telemetry only (no session / no host API).
         trajectory: { written: trajectory.written, dropped: trajectory.dropped, droppedNoSession: trajectory.droppedNoSession },
-        telemetry: core.telemetry === null ? null : { path: core.telemetry.dbPath },
+        telemetry: core.telemetry === null ? null : { path: core.telemetry.dbPath, ...core.telemetry.health() },
         warnings: logCounts().slice(-10),
       }
     },
@@ -686,6 +692,11 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   if (config.telemetry?.enabled !== false) {
     ctx.effect(() => {
       core.telemetry = new Telemetry(config.telemetry?.dbPath, config.telemetry?.retentionDays)
+      // R16: the first write failure is said out loud (every session's next tool result + trajectory), not only counted.
+      core.telemetry.onFailure = (m) => {
+        core.notifyAll(`[vibe-guard] ${m}`)
+        try { core.trajectory?.record('event', null, { kind: 'telemetry-failure', message: m }) } catch { /* nothing left */ }
+      }
       core.telemetry.event('startup', null, {
         dbPath: core.telemetry.dbPath,
         tier: core.currentTier(),

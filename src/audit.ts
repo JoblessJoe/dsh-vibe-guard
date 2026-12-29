@@ -28,6 +28,10 @@ export interface Decision {
   provenance: Provenance
   /** Sandbox level this call asked to raise itself to (escalation retry); absent otherwise. */
   sandbox?: string
+  /** The harness tool the agent really called when the gate rewrote it (`apply_patch` → `write`). */
+  aliasOf?: string
+  /** Every path the call touches, when the row's single `command` cannot carry them (apply_patch). */
+  paths?: string[]
 }
 
 export class Audit {

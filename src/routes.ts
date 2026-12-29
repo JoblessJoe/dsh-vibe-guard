@@ -105,7 +105,7 @@ export function buildRoutes(
         const url = new URL(request.url)
         const session = url.searchParams.get('session') ?? 'current'
         if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
-        return json(guard.view(session))
+        return json(redactValue(guard.view(session)))
       },
     },
     {
@@ -118,7 +118,7 @@ export function buildRoutes(
         if (!sessionKeyOk(session)) return json({ ok: false, code: 'invalidSession' }, 400)
         // C1/C5: `persisted=1` reads the telemetry DB (survives restarts) with filters;
         // `format=jsonl` downloads it. Rows are redacted at write time and again here.
-        if (url.searchParams.get('persisted') !== '1') return json(guard.audit.view(session))
+        if (url.searchParams.get('persisted') !== '1') return json(redactValue(guard.audit.view(session)))
         const q = url.searchParams
         const num = (k: string): number | undefined => { const n = Number(q.get(k)); return q.get(k) !== null && Number.isFinite(n) ? n : undefined }
         const sess = q.get('session')

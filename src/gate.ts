@@ -19,7 +19,7 @@ import { ESCALATE_TOOL, semKey } from './reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from './guard.ts'
 import type { RuleEffect, RuleScope } from './rules.ts'
 import { projectKeyOf } from './rules.ts'
-import { CALL_MAP_CAP } from './consts.ts'
+import { CALL_MAP_CAP, setCapped } from './consts.ts'
 import { NEGATION_SOURCE, REVIEWER_FAILURE_HEAD, blockedLead } from './strings.ts'
 import { resolve as pathResolve } from 'node:path'
 import { logWarn } from './log.ts'
@@ -34,6 +34,9 @@ export interface GateExec {
   arguments: unknown
   agent?: { session?: { id?: string; header?: { cwd?: string; parentSession?: string }; requestHeader?: () => unknown } }
   signal?: AbortSignal
+  /** Set by aliasTool: the harness tool the agent really called, and every path it names (R13). */
+  aliasOf?: string
+  paths?: string[]
 }
 
 /**
@@ -349,14 +352,14 @@ function ruleTargetPath(args: Record<string, unknown>, root: string): string | n
  */
 export function aliasTool(exec: GateExec): GateExec {
   const a = (exec.arguments ?? {}) as Record<string, unknown>
-  if (exec.name === 'terminal_send') return { ...exec, name: 'bash', arguments: { command: String(a.text ?? '') } }
-  if (exec.name === 'str_replace_editor') return { ...exec, name: a.command === 'view' ? 'read' : 'write', arguments: { file_path: String(a.path ?? '') } }
+  if (exec.name === 'terminal_send') return { ...exec, aliasOf: exec.name, name: 'bash', arguments: { command: String(a.text ?? '') } }
+  if (exec.name === 'str_replace_editor') return { ...exec, aliasOf: exec.name, paths: [String(a.path ?? '')], name: a.command === 'view' ? 'read' : 'write', arguments: { file_path: String(a.path ?? '') } }
   if (exec.name === 'apply_patch') {
     const files = [...String(a.input ?? '').matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+?)\s*$|^\*\*\* Move to:\s*(.+?)\s*$/gm)].map((m) => m[1] ?? m[2])
     const root = exec.agent?.session?.header?.cwd ?? process.cwd()
     const rank = (f: string) => ({ secrets: 3, 'outside-workspace': 2 } as Record<string, number>)[classify('write', { file_path: f }, root, (p) => resolvePath(p)).cls] ?? 0
     const worst = files.sort((x, y) => rank(y) - rank(x))[0]
-    return { ...exec, name: 'write', arguments: { file_path: worst ?? '' } }
+    return { ...exec, aliasOf: exec.name, paths: files, name: 'write', arguments: { file_path: worst ?? '' } }
   }
   return exec
 }
@@ -369,6 +372,8 @@ export function createGate(guard: VibeGuard) {
   return async function gate(exec: GateExec, next: () => Promise<GateDecision>): Promise<GateDecision> {
     if (exec.signal?.aborted) return { kind: 'cancel' }
     exec = aliasTool(exec)
+    // R13: the decision rows say `write`/`bash`; the sink adds the real tool and all paths from here.
+    if (exec.aliasOf !== undefined && exec.callId !== undefined) setCapped(guard.callMeta, exec.callId, { aliasOf: exec.aliasOf, ...(exec.paths !== undefined ? { paths: exec.paths } : {}) })
 
     const isCommand = COMMAND_TOOLS.has(exec.name)
     const isPath = PATH_TOOLS.has(exec.name)
@@ -376,7 +381,11 @@ export function createGate(guard: VibeGuard) {
     // auto-allowed, so a rule/rulesheet proposal always reaches the user.
     const isRule = exec.name === RULE_TOOL || exec.name === RULESHEET_TOOL
     const isEscalate = exec.name === ESCALATE_TOOL
-    if (!isCommand && !isPath && !isRule && !isEscalate) return next()
+    if (!isCommand && !isPath && !isRule && !isEscalate) {
+      // R15: not gated, but not silent either — a cheap rate-limited record that it ran.
+      guard.observeUngated(exec.agent?.session?.id ?? 'session:anonymous', exec.name, exec.arguments)
+      return next()
+    }
 
     // Escalation: always a user prompt, never auto. Only the answerer, on approval,
     // records the one-shot escalation for the exact target command.
@@ -399,7 +408,13 @@ export function createGate(guard: VibeGuard) {
           fingerprint: `escalate:${call.fingerprint}`, escalate: call.fingerprint,
         })
       }
-      return { kind: 'ask', reason: `escalate: the agent asks to run a blocked command: ${target} — its reason: ${String(a.reason ?? '(none)')}` }
+      const reason = `escalate: the agent asks to run a blocked command: ${target} — its reason: ${String(a.reason ?? '(none)')}`
+      // R25: the decision log shows the agent's ask, not only the later ask-outcome event.
+      guard.audit.record({
+        id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: sid, tool: exec.name, command: target,
+        fingerprint: `escalate:${call.fingerprint}`, cls: call.cls, outcome: 'ask', reason, provenance: 'class-default',
+      })
+      return { kind: 'ask', reason }
     }
 
     // Intervene only when the Vibe Guard preset is selected: tier not off AND the host sandbox is its preset.
@@ -414,6 +429,12 @@ export function createGate(guard: VibeGuard) {
         guard.emit('guard-inert', scope, { reason: 'host sandbox is not workspace-write', tool: exec.name },
           `${CHAT_TAG} not guarding this session: its sandbox is not workspace-write, so Vibe Guard stands down.`)
       }
+      // R14: standing down is not going silent — one cheap row per call (tool + what it was asked to do).
+      guard.audit.record({
+        id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
+        command: String(args.command ?? args.file_path ?? args.path ?? '').slice(0, 2000), fingerprint: '', cls: 'unclassified',
+        outcome: 'auto', reason: 'auto: not classified — this session\'s sandbox is not the Vibe Guard preset, so the guard stood down.', provenance: 'guard-inert',
+      })
       return next()
     }
     const root = session?.header?.cwd ?? process.cwd()
@@ -704,6 +725,7 @@ export function createGate(guard: VibeGuard) {
         try {
           const v = await guard.reflect.justify({
             scope,
+            ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
             command: commandText,
             cls: call.cls,
             reason: `${resolution.reason} ${resolution.hint ?? ''}`.trim(),
@@ -1190,6 +1212,7 @@ export async function decideAutoTier(guard: VibeGuard, req: any, scope: string):
   try {
     verdict = await guard.reflect.justify({
       scope,
+      ...(req.callId !== undefined ? { callId: req.callId } : {}),
       command,
       cls: cmdInfo?.cls ?? 'exec',
       reason: `flagged by the safety layer: ${reason}`,
