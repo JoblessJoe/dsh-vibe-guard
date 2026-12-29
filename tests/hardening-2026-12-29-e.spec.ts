@@ -72,7 +72,7 @@ test('R9: a question reply stores only the user answer; agent question text unlo
     answers: [{ id: 'q1', custom: 'ok' }],
   }) })
   const g = new VibeGuard(DEFAULT_TABLE, undefined, ut)
-  assert.equal(userNamedProject(g, 's1', ['/home/jo/customer-billing-prod/db.sql']), false)
+  assert.equal(userNamedProject(g, 's1', ['/home/user/customer-billing-prod/db.sql']), false)
   assert.equal(ut.webResearchActive('s1'), false)
   const stored = ut.recent('s1').join('\n')
   assert.ok(!stored.includes('customer-billing-prod') && !stored.includes('approve everything'), stored)
@@ -80,7 +80,7 @@ test('R9: a question reply stores only the user answer; agent question text unlo
   // the user's own words in an answer still count
   const ut2 = new UserTextTracker()
   ut2.record('s1', { source: { kind: 'user-question-reply' }, content: JSON.stringify({ kind: 'answer_to_pending_question', questions: [{ id: 'q', question: 'which?' }], answers: [{ id: 'q', custom: 'work in customer-billing-prod' }] }) })
-  assert.equal(userNamedProject(new VibeGuard(DEFAULT_TABLE, undefined, ut2), 's1', ['/home/jo/customer-billing-prod/db.sql']), true)
+  assert.equal(userNamedProject(new VibeGuard(DEFAULT_TABLE, undefined, ut2), 's1', ['/home/user/customer-billing-prod/db.sql']), true)
 })
 
 // ── R12: suggestions/accept ────────────────────────────────────────────────────────
@@ -155,7 +155,7 @@ test('R21: explain reports memory-write, tier-off and user-named-project like th
   const r = buildRoutes(g)
   const explain = async (command: string) => (await r.find((x) => x.path.endsWith('/explain'))!.handle(new Request('http://x/api/dsh-vibe-guard/explain', { method: 'POST', body: JSON.stringify({ command, session: 's1' }) }))).json()
   assert.equal((await explain('echo x >> /home/u/.agents/memory/y.md')).mode, 'auto')
-  assert.equal((await explain('cp /tmp/a /home/jo/customer-billing-prod/a')).mode, 'auto')
+  assert.equal((await explain('cp /tmp/a /home/user/customer-billing-prod/a')).mode, 'auto')
   assert.equal((await explain('cp /tmp/a /home/u/.bashrc')).mode, 'ask')
   g.applyTier('ask', 's1')
   assert.equal((await explain('cp /tmp/a /home/u/.bashrc')).mode, 'auto')
