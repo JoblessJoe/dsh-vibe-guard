@@ -187,19 +187,6 @@ export class Policy {
    * permanent — nothing, including a later allow rule or a tier change, lifts it.
    */
   resolve(input: PolicyInput): Resolution {
-    // 1. Secrets are NOT a hard block (BUG-54): a call that touches a secrets path
-    //    becomes an ask and is routed to the LLM reviewer, which judges whether this
-    //    exact read serves the user's task. A user deny rule (step 2) still wins.
-    if (input.cls === 'secrets') {
-      const reason = `ask: ${input.command} touches a secrets path. The LLM reviewer decides whether this read serves the user's task.`
-      return {
-        mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
-        // R2: at the auto tier no review happened from the agent's seat — say so.
-        agentReason: `${input.command} touches a secrets path. No reviewer cleared it.`,
-        hint: SECRETS_HINT,
-      }
-    }
-
     // 2. User deny rules, permanent once written. A host deny rule matches when
     // ANY host of a compound command is its target (BUG-57).
     if (this.rules !== null) {
@@ -210,6 +197,19 @@ export class Policy {
           mode: 'deny', reason, provenance: 'user-instruction', displayReason: { en: reason },
           hint: 'Blocked for good. Do not retry another way — ask the user to revoke the rule if this should run.',
         }
+      }
+    }
+
+    // 1. Secrets are NOT a hard block (BUG-54): a call that touches a secrets path
+    //    becomes an ask and is routed to the LLM reviewer, which judges whether this
+    //    exact read serves the user's task. A user deny rule (step 2) still wins.
+    if (input.cls === 'secrets') {
+      const reason = `ask: ${input.command} touches a secrets path. The LLM reviewer decides whether this read serves the user's task.`
+      return {
+        mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason },
+        // R2: at the auto tier no review happened from the agent's seat — say so.
+        agentReason: `${input.command} touches a secrets path. No reviewer cleared it.`,
+        hint: SECRETS_HINT,
       }
     }
 

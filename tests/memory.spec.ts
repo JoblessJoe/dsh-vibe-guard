@@ -153,7 +153,7 @@ test('isMemoryWrite excludes exec and network classes', () => {
   g.memoryRoots = ['/m/memory']
   const base = { tool: 'bash', fingerprint: 'f', commandPart: 'x', parts: [], hosts: [], opaque: false, insideWorkspace: false, summary: 'x' }
   assert.ok(g.isMemoryWrite({ ...base, cls: 'workspace-write', paths: ['/m/memory/a'] }))
-  assert.ok(g.isMemoryWrite({ ...base, cls: 'workspace-write', paths: [`${WORKSPACE}/src.md`, '/m/memory/a'] }),
+  assert.ok(g.isMemoryWrite({ ...base, cls: 'workspace-write', paths: [`${WORKSPACE}/src.md`, '/m/memory/a'] }, WORKSPACE),
     'a workspace source piped into a memory target is a memory write')
   assert.ok(!g.isMemoryWrite({ ...base, cls: 'exec', paths: ['/m/memory/a'] }), 'unseen code is not a memory write')
   assert.ok(!g.isMemoryWrite({ ...base, cls: 'network', paths: ['/m/memory/a'], hosts: ['x'] }))

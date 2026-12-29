@@ -41,8 +41,7 @@ function textOf(content: unknown): string {
 const USER_SOURCES = new Set(['user', 'user-question-reply'])
 
 /** Flatten a `user-question-reply` payload to the user's readable answer.
- *  The question text is agent-authored, so it is labelled as context; only the
- *  answer itself is the user's words. Unparseable payloads fall back to the raw
+ *  The question text is agent-authored and is dropped; only the answer is stored. Unparseable payloads fall back to the raw
  *  text rather than dropping the user's answer. */
 function questionReplyText(content: unknown): string {
   const raw = textOf(content)
@@ -50,12 +49,6 @@ function questionReplyText(content: unknown): string {
   let parsed: { kind?: unknown; questions?: unknown; answers?: unknown }
   try { parsed = JSON.parse(raw) } catch { return raw }
   if (parsed?.kind !== 'answer_to_pending_question' || !Array.isArray(parsed.answers)) return raw
-  const questions = new Map<string, unknown>()
-  if (Array.isArray(parsed.questions)) {
-    for (const q of parsed.questions as Array<Record<string, unknown>>) {
-      if (typeof q?.id === 'string') questions.set(q.id, q)
-    }
-  }
   const lines: string[] = []
   for (const a of parsed.answers as Array<Record<string, unknown>>) {
     const custom = typeof a?.custom === 'string' ? a.custom.trim() : ''
@@ -64,11 +57,10 @@ function questionReplyText(content: unknown): string {
       : ''
     const answer = custom !== '' ? custom : selected
     if (answer === '') continue
-    const q = questions.get(String(a?.id ?? '')) as { question?: unknown } | undefined
-    const qText = typeof q?.question === 'string' ? q.question : ''
-    lines.push(qText !== ''
-      ? `The user answered the agent's question "${qText}" with: "${answer}"`
-      : `The user answered a question the agent asked with: "${answer}"`)
+    // R9: ONLY the user's words are stored. The question is agent-authored — embedding it
+    // let agent text name a project / ask for web research and ride the user's "ok", and
+    // fake extra "user" lines in the reviewer prompt. The label is fixed, the answer one line.
+    lines.push(`The user answered a question the agent asked with: "${answer.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ')}"`)
   }
   return lines.length > 0 ? lines.join('\n') : raw
 }
@@ -156,21 +148,28 @@ export class UserTextTracker {
     return true
   }
 
+  /** Does `needle` quote the user? Whole message, a whole sentence/line of it, or a word-bounded
+   *  fragment of at least 12 characters — never a stray letter or word (R22). */
+  private quotes(entry: string, needle: string): boolean {
+    const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase()
+    const n = norm(needle), e = norm(entry)
+    if (n === '') return false
+    if (n === e || e.split(/[.!?;\n]+/).some((part) => norm(part) === n)) return true
+    if (n.length < 12) return false
+    const i = e.indexOf(n)
+    return i >= 0 && !/\w/.test(e[i - 1] ?? ' ') && !/\w/.test(e[i + n.length] ?? ' ')
+  }
+
   /** Whether this exact text came from the user, not from injected content. */
   isUserText(sessionId: string, text: string): boolean {
     this.ensure(sessionId)
-    const list = this.seen.get(sessionId)
-    if (list === undefined) return false
-    const needle = text.trim()
-    if (needle === '') return false
-    return list.some((entry) => entry.includes(needle))
+    return (this.seen.get(sessionId) ?? []).some((entry) => this.quotes(entry, text))
   }
 
   /** The user's own wording for a rule, when the tracker has it. */
   wordingOf(sessionId: string, text: string): string {
     this.ensure(sessionId)
     const needle = text.trim()
-    const hit = (this.seen.get(sessionId) ?? []).find((entry) => entry.includes(needle))
-    return hit ?? needle
+    return (this.seen.get(sessionId) ?? []).find((entry) => this.quotes(entry, needle)) ?? needle
   }
 }

@@ -319,11 +319,14 @@ export class VibeGuard {
    * filename heuristic firing on a note; a real secret path
    * (`cat ~/.ssh/id_rsa | tee memory/x.md`) keeps the tier.
    */
-  isMemoryWrite(call: ClassifiedCall): boolean {
+  isMemoryWrite(call: ClassifiedCall, root?: string): boolean {
     if (this.memoryRoots.length === 0 || call.opaque || call.paths.length === 0) return false
     if (!['read-only', 'workspace-write', 'outside-workspace', 'secrets'].includes(call.cls)) return false
     if (call.cls === 'secrets') return call.paths.every((p) => isMemoryPath(p, this.memoryRoots))
-    return call.paths.some((p) => isMemoryPath(p, this.memoryRoots))
+    // R8: a memory path only lifts the call when every OTHER path is a stray operand
+    // word (resolves inside the workspace). `cp /tmp/x ~/.bashrc memory/` keeps its tier.
+    if (!call.paths.some((p) => isMemoryPath(p, this.memoryRoots))) return false
+    return call.paths.every((p) => isMemoryPath(p, this.memoryRoots) || (root !== undefined && (p === root || p.startsWith(`${root}/`))))
   }
 
   /**
@@ -331,15 +334,15 @@ export class VibeGuard {
    * would be missed until restart. On a miss, rescan — at most once per 30 s
    * (A4), so a path-guessing agent cannot make this a hot loop.
    */
-  isMemoryWriteRescan(call: ClassifiedCall, now = Date.now()): boolean {
-    if (this.isMemoryWrite(call)) return true
+  isMemoryWriteRescan(call: ClassifiedCall, now = Date.now(), root?: string): boolean {
+    if (this.isMemoryWrite(call, root)) return true
     if (this.rescanMemoryRoots === undefined || call.opaque || call.paths.length === 0) return false
     if (now - this.lastMemoryRescan < 30_000) return false
     this.lastMemoryRescan = now
     const fresh = this.rescanMemoryRoots()
     if (fresh.length === this.memoryRoots.length && fresh.every((r, i) => r === this.memoryRoots[i])) return false
     this.memoryRoots = fresh
-    return this.isMemoryWrite(call)
+    return this.isMemoryWrite(call, root)
   }
 
   view(session: string): VibeGuardView {
