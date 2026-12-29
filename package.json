@@ -59,6 +59,7 @@
     "icon.svg"
   ],
   "peerDependencies": {
+    "@deepseek-ai/schemastery": "*",
     "@deepseek-ai/cordis": "^4.0.0",
     "@deepseek-ai/dsh": ">=0.2.0-rc.1",
     "@deepseek-ai/dsh-sandbox-policy": ">=0.2.0-rc.1",
