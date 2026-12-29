@@ -233,6 +233,12 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   // sees directories that exist; the config list covers setups with no
   // convention (a custom memory dir, a second machine).
   core.memoryRoots = discoverMemoryRoots(config.memoryRoots ?? [])
+  core.rescanMemoryRoots = () => {
+    const fresh = discoverMemoryRoots(config.memoryRoots ?? [])
+    const added = fresh.filter((r) => !core.memoryRoots.includes(r))
+    if (added.length > 0) logWarn('memory', `memory roots rescanned — new: ${added.join(', ')}`)
+    return fresh
+  }
   // Startup diagnostic (BUG-35): the guard lets memory writes through, but the
   // HOST fence only permits the workspace + /tmp + additionalWritableRoots. When
   // a memory root is not inside the deployment's grant list, say so once per

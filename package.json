@@ -43,7 +43,15 @@
       "dsh": ">=0.2.0-rc.1",
       "node": ">=20"
     },
-    "permissions": {}
+    "permissions": {
+      "filesystem": [
+        "reads and writes its rules, ledger and telemetry under ~/.dsh/vibe-guard; reads project rule files (AGENTS.md) and the agent's memory dirs",
+        "records telemetry in a local SQLite database (node:sqlite)"
+      ],
+      "llm": [
+        "sends the flagged command and the user's chat text to the configured reviewer model route"
+      ]
+    }
   },
   "files": [
     "lib",

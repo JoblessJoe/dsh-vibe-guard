@@ -62,14 +62,20 @@ export function discoverMemoryRoots(
   } catch {
     /* this person has no such convention — fine */
   }
-  // AGENTS.md memory-index convention: ~/.agents/
-  const agents = join(home, '.agents')
+  // AGENTS.md memory convention: ~/.agents/memory/ ONLY — ~/.agents itself also
+  // holds AGENTS.md and skills/, which are instructions, not memory (A4).
+  const agents = join(home, '.agents', 'memory')
   if (isDir(agents)) roots.add(resolve(agents))
-  // deep-projects convention: $DSH_PROJECTS_ROOT
+  // deep-projects convention: each project's memory file <root>/<slug>/AGENTS.local.md
+  // (not the whole root: that would also cover the projects' AGENTS.md and knowledge/).
   const fromEnv = env.DSH_PROJECTS_ROOT?.trim()
   if (fromEnv !== undefined && fromEnv !== '') {
     const p = resolve(expand(fromEnv, home))
-    if (isDir(p)) roots.add(p)
+    try {
+      for (const slug of readdirSync(p)) {
+        if (isDir(join(p, slug))) roots.add(join(p, slug, 'AGENTS.local.md'))
+      }
+    } catch { /* root missing — nothing to add */ }
   }
   return [...roots].sort()
 }

@@ -97,7 +97,19 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   or 3 identical approvals. Revoke from the tab.
 - User rules persist in `~/.dsh/vibe-guard-rules.jsonl` (allow / deny / never-read, session or project scope).
   A rule can only be created by a confirmed call and only from text the user typed.
-- The ledger, grants and audit are **in memory only** (lost on restart). Rules persist.
+- The ledger, grants, network allowlist and audit are **in memory only** (lost on restart — fail-closed: a restart can only make the guard stricter; pinned by `tests/hardening-2026-12-29-a.spec.ts`). Rules persist.
+
+## Tools the guard does not gate (audited 2026-12-29)
+The gate classifies `bash`/`pwsh`/`shell`/`terminal` (command), `write`/`edit`/`read` (path), and — since A3 — three
+tools it rewrites to those shapes: `terminal_send` (→ bash), `str_replace_editor` (→ read/write), `apply_patch`
+(→ write on its worst file; Add/Update/Delete/Move-to paths). Every other harness tool passes through `next()`
+with **no audit row**; decided per tool:
+- **Read-only, left ungated:** `glob`, `grep`, `read_image`, `lsp`, `session_*` queries, `list_mcp_resource*`, `read_mcp_resource`, `cordis_inspect_*`, `list_agents`, `get_goal`, `job_list`, `job_output`, `skill`.
+- **Network, left to the host sandbox:** `web_fetch`, `web_search` (a data-carrying fetch is only caught when issued through bash/curl; S-fetch guard covers the URL-carries-data case in the reviewer path).
+- **State/persistence, left ungated (documented risk):** `schedule_create`/`schedule_edit` (runs a prompt later), `plugin_manager`/`plugin_market` (installing code — the approval waterfall handles plugin_manager, see Plugin manager is free), `create_worktree`, `working_directory`, `todo_write`, `create_goal`/`update_goal`, `plan`, `present`, `ask_user_question`.
+- **Process control, left ungated:** `job_kill`, `terminal_open`/`terminal_read`/`terminal_list`/`terminal_close`/`terminal_signal`, `spawn_teammate`, `send_message`, `interrupt_agent`, `ralph`.
+- **Third-party MCP tools** (`mcp__*`): outside the fence.
+Anything here that writes or executes still runs inside the host sandbox; only the guard's classifier/reviewer/audit is skipped.
 
 ## Tools it adds
 `vibe_guard_status` (read state), `vibe_guard_rule` (propose a rule; always asks, never auto).

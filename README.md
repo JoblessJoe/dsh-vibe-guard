@@ -180,7 +180,7 @@ Restart `dsh web` (a new `insert:` entry needs a restart). Update with `npx @dee
 
 The guard never blocks a memory write, but the host sandbox is a separate layer. Under `workspace-write` it only allows the workspace, `/tmp` and `additionalWritableRoots`. A memory dir outside the workspace needs one grant, or writes die with `[sandbox: file access denied under workspace-write mode]` (that error comes from the host, not this plugin).
 
-Memory roots are discovered from `~/.claude/projects/*/memory/`, `~/.agents/` and `$DSH_PROJECTS_ROOT`, plus the config `memoryRoots` list. If a root is not covered, the plugin logs a startup warning with the exact lines. In `~/.dsh/profiles/<profile>/cordis.patch.yml`:
+Memory roots are discovered from `~/.claude/projects/*/memory/`, `~/.agents/memory/` and each project's `AGENTS.local.md` under `$DSH_PROJECTS_ROOT` (not `~/.agents/` itself or the whole projects root — those also hold instructions and skills), plus the config `memoryRoots` list. Discovery re-runs on a miss (at most every 30 s), so a memory dir created after startup is picked up without a restart. If a root is not covered, the plugin logs a startup warning with the exact lines. In `~/.dsh/profiles/<profile>/cordis.patch.yml`:
 
 ```yaml
 - id: sandbox-policy

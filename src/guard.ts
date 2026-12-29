@@ -174,6 +174,9 @@ export class VibeGuard {
    * BUG-35: a blocked memory write silently loses knowledge.
    */
   memoryRoots: string[] = []
+  /** Re-run memory-root discovery (wired by index.ts). Called on a miss, rate-limited. */
+  rescanMemoryRoots?: () => string[]
+  private lastMemoryRescan = 0
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
   reflect: Reflector | null = null
   /**
@@ -290,6 +293,22 @@ export class VibeGuard {
     if (!['read-only', 'workspace-write', 'outside-workspace', 'secrets'].includes(call.cls)) return false
     if (call.cls === 'secrets') return call.paths.every((p) => isMemoryPath(p, this.memoryRoots))
     return call.paths.some((p) => isMemoryPath(p, this.memoryRoots))
+  }
+
+  /**
+   * Roots are discovered at startup; a memory dir created later (a new project)
+   * would be missed until restart. On a miss, rescan — at most once per 30 s
+   * (A4), so a path-guessing agent cannot make this a hot loop.
+   */
+  isMemoryWriteRescan(call: ClassifiedCall, now = Date.now()): boolean {
+    if (this.isMemoryWrite(call)) return true
+    if (this.rescanMemoryRoots === undefined || call.opaque || call.paths.length === 0) return false
+    if (now - this.lastMemoryRescan < 30_000) return false
+    this.lastMemoryRescan = now
+    const fresh = this.rescanMemoryRoots()
+    if (fresh.length === this.memoryRoots.length && fresh.every((r, i) => r === this.memoryRoots[i])) return false
+    this.memoryRoots = fresh
+    return this.isMemoryWrite(call)
   }
 
   view(session: string): VibeGuardView {

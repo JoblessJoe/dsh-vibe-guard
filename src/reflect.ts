@@ -297,17 +297,23 @@ export interface VerdictDetail {
  *  hijack the verdict, and a fragment without a decision key is not a verdict. */
 export function parseVerdictDetail(text: string): VerdictDetail {
   const candidates = [...text.matchAll(/\{[^{}]*\}/g)].map((m) => m[0])
-  for (let i = candidates.length - 1; i >= 0; i--) {
+  const found: VerdictDetail[] = []
+  for (const c of candidates) {
     try {
-      const o = JSON.parse(candidates[i]) as { decision?: unknown; reason?: unknown }
+      const o = JSON.parse(c) as { decision?: unknown; reason?: unknown }
       if (o.decision !== 'allow' && o.decision !== 'ask') continue
-      const v: Verdict = o.decision
       const reason = typeof o.reason === 'string'
         ? o.reason.replace(/\s+/g, ' ').trim().slice(0, 200) || null
         : null
-      return { v, reason }
-    } catch { /* not JSON — keep looking backwards */ }
+      found.push({ v: o.decision, reason })
+    } catch { /* not JSON — keep looking */ }
   }
+  // A1: fragments that disagree (the reviewer quoted a command carrying its own verdict-shaped
+  // JSON, before OR after its real answer) fail closed instead of "last one wins".
+  if (found.some((f) => f.v === 'ask') && found.some((f) => f.v === 'allow')) {
+    return { v: 'ask', reason: 'the reviewer output contained conflicting verdicts' }
+  }
+  if (found.length > 0) return found[found.length - 1]
   return { v: 'ask', reason: null, failed: 'the reviewer returned no readable verdict' }
 }
 
@@ -322,7 +328,8 @@ export function parseVerdictDetail(text: string): VerdictDetail {
 export function neutralizeUntrusted(text: string): string {
   return String(text)
     .replace(/<{3,}/g, '‹‹‹').replace(/>{3,}/g, '›››')
-    .split('\n').map((l) => `| ${l}`).join('\n')
+    // every line terminator a reader/LLM may honour: \r, \v, \f, NEL, U+2028/2029 — not only \n (A1)
+    .split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l) => `| ${l}`).join('\n')
 }
 
 /** Marker-only neutralization for file text (project rules): keeps markdown readable. */

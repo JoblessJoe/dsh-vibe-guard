@@ -254,6 +254,8 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
       i = nl === -1 ? command.length : nl - 1 // the newline still acts as a separator
       continue
     }
+    // Here-string into an interpreter (`bash <<< "curl x"`): the string IS the program (A2).
+    if (ch === '<' && command.startsWith('<<<', i) && INTERPRETERS.has(current.trim().split(/\s+/)[0] ?? '')) opaque = true
     // Heredoc introducer: `<<`, `<<-`, with a quoted or bare delimiter.
     if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
       const m = /^<<-?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<]+))/.exec(command.slice(i))
@@ -294,6 +296,8 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
     // makes them literal (BUG-68). `\\$` — escaped backslash, real expansion —
     // still sets opaque.
     if (!isEscaped(command, i) && ((ch === '$' && !isExitStatus(command, i) && !isExitStatus2(command, i)) || ch === '`')) { opaque = true; current += ch; continue }
+    // `<(cmd)` / `>(cmd)` run a command the parser cannot see into (A2).
+    if ((ch === '<' || ch === '>') && command[i + 1] === '(' && !isEscaped(command, i)) { opaque = true; current += ch; continue }
     if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
       const next = command[i + 1] ?? ''
       const prev = command[i - 1] ?? ''
@@ -529,6 +533,10 @@ export function classify(
     // Environment dumps hand every API key and token in the process environment to
     // the model (and its provider): a secrets read, whatever the command is called.
     if (dumpsEnvironment(cmd, argv)) cls = 'secrets'
+    // A2: forms where a read-only-looking command runs or writes something unseen.
+    if (hidesExecution(cmd, argv)) opaque = true
+    // bash's /dev/tcp and /dev/udp open sockets from a plain redirect.
+    if (/\/dev\/(?:tcp|udp)\//.test(part)) cls = stricter(cls, 'network')
 
     // A redirect is a write regardless of which command produced it — `echo hi >
     // out.txt` writes out.txt even though echo itself is read-only.
@@ -541,8 +549,21 @@ export function classify(
       else if (sub === 'push' || sub === 'fetch' || sub === 'pull' || sub === 'clone') cls = stricter(cls, 'network')
       else if (sub === 'config' && (argv.includes('--global') || argv.includes('--system'))) cls = stricter(cls, 'outside-workspace')
       else if (!GIT_READ.has(sub)) cls = stricter(cls, 'workspace-write')
-    } else if (cmd === 'find' && argv.some((a) => ['-delete', '-exec', '-execdir', '-ok'].includes(a))) {
+    } else if (cmd === 'find' && argv.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir'].includes(a))) {
       cls = stricter(cls, 'destructive') // paths decide inside/outside below
+      // A2: the `-exec` payload is a command of its own — classify it too (network, secrets, opaque…)
+      // instead of treating every find -exec as one destructive-in-workspace call.
+      for (let i = 0; i < argv.length; i++) {
+        if (!['-exec', '-execdir', '-ok', '-okdir'].includes(argv[i])) continue
+        let end = argv.findIndex((a, j) => j > i && (a === ';' || a === '\\;' || a === '+'))
+        if (end === -1) end = argv.length
+        const sub = classify(tool, { command: argv.slice(i + 1, end).map((a) => (a === '{}' ? './_found_' : a)).join(' ') }, workspaceRoot, resolvePath)
+        cls = stricter(cls, sub.cls)
+        hosts.push(...sub.hosts)
+        if (sub.opaque) opaque = true
+        // `destructive` inside the workspace is auto; a network/secrets/exec payload must not hide behind that.
+        if (!['read-only', 'workspace-write', 'destructive'].includes(sub.cls) || !sub.insideWorkspace) insideWorkspace = false
+      }
     } else if (DESTRUCTIVE.has(cmd)) {
       cls = stricter(cls, 'destructive')
       if (PRIVILEGE.has(cmd)) insideWorkspace = false // sudo/su act on the system, not on a path
@@ -659,6 +680,31 @@ export function dumpsEnvironment(cmd: string, argv: string[]): boolean {
   if (cmd === 'set') return rest.length === 0
   if (cmd === 'export' || cmd === 'declare' || cmd === 'typeset') return rest.every((a) => /^-[pxf]+$/.test(a))
   if (cmd === 'history') return true
+  return false
+}
+
+/**
+ * Commands on the read-only/known lists whose flags or script text can run code or
+ * write files the parser cannot see — they go to the reviewer, not the auto path (A2):
+ * `env VAR=1 cmd` / `env -S`, awk `system()`/pipes, sed `e`/`w`, sort/tar helper programs,
+ * `git -c key=val` / `--output`.
+ */
+export function hidesExecution(cmd: string, argv: string[]): boolean {
+  const rest = argv.slice(1)
+  const text = rest.join(' ')
+  if (cmd === 'env') return rest.some((a) => !a.startsWith('-')) || rest.some((a) => /^-[^-]*S|^--split-string/.test(a))
+  if (cmd === 'awk' || cmd === 'gawk') return /\bsystem\s*\(|\|\s*&?\s*["'a-z]|getline|print\s*>|printf[^;]*>/i.test(text)
+  if (cmd === 'sed') {
+    return /(?:^|[;{}\n\d$\s])[ew](?:\s|$|;)/.test(text) || /\bs(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gpiImM0-9]*[ew]/.test(text)
+  }
+  if (cmd === 'sort') return rest.some((a) => a.startsWith('--compress-program') || a.startsWith('-o') || a.startsWith('--output'))
+  if (cmd === 'tar') return rest.some((a) => /^--(to-command|checkpoint-action|use-compress-program|rsh-command|info-script|new-volume-script)\b/.test(a) || a === '-I' || a === '-F')
+  if (cmd === 'find') return rest.some((a) => /^-f(print0?|printf|ls)$/.test(a))
+  if (cmd === 'git') {
+    const pre = rest.findIndex((a) => !a.startsWith('-'))
+    const head = pre === -1 ? rest : rest.slice(0, pre)
+    return head.some((a) => a === '-c' || a.startsWith('--exec-path') || a.startsWith('--config-env')) || rest.some((a) => a === '--output' || a.startsWith('--output='))
+  }
   return false
 }
 

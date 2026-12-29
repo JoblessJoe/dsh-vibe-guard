@@ -20,7 +20,7 @@ import { createGate, createAnswerer } from '../src/gate.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { RuleStore } from '../src/rules.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { classify } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier.ts'
 import { discoverMemoryRoots, isMemoryPath } from '../src/memory.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'
@@ -34,7 +34,7 @@ function fixtureHome(): string {
   mkdirSync(join(home, '.claude', 'projects', 'p2'), { recursive: true }) // no memory dir
   mkdirSync(join(home, '.claude', 'projects', 'p3'), { recursive: true })
   writeFileSync(join(home, '.claude', 'projects', 'p3', 'memory'), 'not a directory')
-  mkdirSync(join(home, '.agents'), { recursive: true })
+  mkdirSync(join(home, '.agents', 'memory'), { recursive: true })
   mkdirSync(join(home, 'custom-mem'), { recursive: true })
   return home
 }
@@ -52,7 +52,7 @@ test('discovery finds the known conventions and skips what is not there', () => 
   try {
     const roots = discoverMemoryRoots([], home, {})
     assert.deepEqual(roots, [
-      join(home, '.agents'),
+      join(home, '.agents', 'memory'),
       join(home, '.claude', 'projects', 'p1', 'memory'),
     ].sort(), 'only existing convention directories; a file named memory and a project without memory are skipped')
   } finally { rmSync(home, { recursive: true, force: true }) }
@@ -64,7 +64,7 @@ test('discovery takes config roots (expanded, passed through as named) and $DSH_
     const roots = discoverMemoryRoots(['~/custom-mem', '/nowhere/at/all'], home, { DSH_PROJECTS_ROOT: join(home, 'custom-mem') })
     assert.ok(roots.includes(join(home, 'custom-mem')), '~ expands against the fixture home')
     assert.ok(roots.includes('/nowhere/at/all'), 'an explicit config root passes through even when missing — the user named it')
-    assert.ok(roots.includes(join(home, '.agents')))
+    assert.ok(roots.includes(join(home, '.agents', 'memory')))
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
@@ -161,4 +161,41 @@ test('isMemoryWrite excludes exec and network classes', () => {
   assert.ok(!g.isMemoryWrite({ ...base, cls: 'secrets', paths: [`${WORKSPACE}/a`, '/m/memory/b'] }),
     'a secrets class with any non-memory path keeps the tier')
   assert.ok(g.isMemoryWrite({ ...base, cls: 'secrets', paths: ['/m/memory/a'] }), 'memory beats the secrets filename heuristic')
+})
+// --- A4: narrowed roots + rescan on a miss --------------------------------------
+test('A4: ~/.agents itself (AGENTS.md, skills/) and a whole $DSH_PROJECTS_ROOT are NOT memory', () => {
+  const home = fixtureHome()
+  const projects = join(home, 'dp')
+  mkdirSync(join(projects, 'alpha', 'knowledge'), { recursive: true })
+  try {
+    const roots = discoverMemoryRoots([], home, { DSH_PROJECTS_ROOT: projects })
+    assert.ok(!roots.includes(join(home, '.agents')))
+    assert.ok(!roots.includes(projects))
+    assert.ok(roots.includes(join(projects, 'alpha', 'AGENTS.local.md')))
+    assert.ok(isMemoryPath(join(projects, 'alpha', 'AGENTS.local.md'), roots))
+    assert.ok(!isMemoryPath(join(projects, 'alpha', 'AGENTS.md'), roots), 'custom instructions are not memory')
+    assert.ok(!isMemoryPath(join(home, '.agents', 'AGENTS.md'), roots))
+    assert.ok(!isMemoryPath(join(home, '.agents', 'skills', 'x.md'), roots))
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test('A4: a memory dir created after startup is found by a rescan on a miss — rate-limited', async () => {
+  const home = fixtureHome()
+  try {
+    const h = harness(discoverMemoryRoots([], home, {}))
+    let scans = 0
+    h.g.rescanMemoryRoots = () => { scans++; return discoverMemoryRoots([], home, {}) }
+    const fresh = join(home, '.claude', 'projects', 'p2', 'memory')
+    const write = (id: string) => ({ name: 'write', callId: id, arguments: { file_path: join(fresh, 'n.md'), content: 'x' }, agent: { session } })
+    let d = await h.gate(write('a1'), allowNext)
+    assert.equal(d.kind, 'deny', 'not a root yet (dir missing) -> normal gating')
+    mkdirSync(fresh, { recursive: true })
+    d = await h.gate(write('a2'), allowNext)
+    assert.equal(d.kind, 'deny', 'rescan is rate-limited (30s) -> second miss in the window does not rescan')
+    assert.equal(scans, 1)
+    const call = classify('write', { file_path: join(fresh, 'n.md'), content: 'x' }, WORKSPACE, resolvePath)
+    assert.ok(h.g.isMemoryWriteRescan(call, Date.now() + 31_000), 'after the window the rescan finds the new root')
+    assert.equal(scans, 2)
+    assert.ok(h.g.isMemoryWrite(call))
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })
