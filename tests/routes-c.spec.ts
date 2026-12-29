@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { DEFAULT_TABLE } from '../src/policy.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { Reflector } from '../src/reflect.ts'
-import { Telemetry } from '../src/telemetry.ts'
+import { Telemetry } from '../src/tools/telemetry.ts'
 import { buildRoutes } from '../src/routes.ts'
 
 const mk = () => {

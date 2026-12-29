@@ -16,7 +16,7 @@ import { createGate, createAnswerer, classifierDenyReason, classifierHead, REVIE
 import { VibeGuard } from '../src/guard.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 import { Audit } from '../src/audit.ts'
-import { Telemetry } from '../src/telemetry.ts'
+import { Telemetry } from '../src/tools/telemetry.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

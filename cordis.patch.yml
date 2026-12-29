@@ -10,3 +10,8 @@
 - insert:
     - id: dsh-vibe-guard
       name: 'dsh-vibe-guard'
+      config:
+        # Local decision logging for analysing the guard. Off by default; nothing
+        # is uploaded. Stored in ~/.dsh/vibe-guard/telemetry.sqlite (30 days).
+        telemetry:
+          enabled: false

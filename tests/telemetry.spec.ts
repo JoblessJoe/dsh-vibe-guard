@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Telemetry } from '../src/telemetry.ts'
+import { Telemetry } from '../src/tools/telemetry.ts'
 import { Audit } from '../src/audit.ts'
 
 function decision(overrides = {}) {

@@ -16,7 +16,7 @@ import { DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
 import { RuleStore } from '../src/rules.ts'
 import { Reflector } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { Telemetry } from '../src/telemetry.ts'
+import { Telemetry } from '../src/tools/telemetry.ts'
 import { buildRoutes } from '../src/routes.ts'
 
 const WS = '/home/u/work/app'

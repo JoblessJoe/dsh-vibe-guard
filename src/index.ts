@@ -38,7 +38,7 @@ import { Reflector, REVIEW_SYSTEM, reviewPrompt, parseVerdictDetail, mergedRules
 import { collectProjectRules, type ProjectRulesConfig } from './project-rules.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { discoverMemoryRoots } from './memory.ts'
-import { Telemetry, type TelemetryConfig } from './telemetry.ts'
+import { Telemetry, type TelemetryConfig } from './tools/telemetry.ts'
 import { Trajectory, loadAppendRecord } from './trajectory.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
@@ -483,7 +483,7 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     // Telemetry is ON by default and stores commands: say so, once per session, in the chat.
     if (core.telemetry !== null && !telemetryNoted.has(sessionId)) {
       setCapped(telemetryNoted, sessionId, true)
-      core.notify(sessionId, `[vibe-guard] telemetry is on: every guard decision (commands with obvious secrets masked) is stored locally in ${core.telemetry.dbPath} for ${config.telemetry?.retentionDays ?? 30} days. Nothing is uploaded; set telemetry.enabled: false to turn it off.`)
+      core.notify(sessionId, `[vibe-guard] telemetry is on: every guard decision (commands with obvious secrets masked) is stored locally in ${core.telemetry.dbPath} for ${config.telemetry?.retentionDays ?? 30} days. Nothing is uploaded; set telemetry.enabled: false (the default) to turn it off.`)
     }
     // BUG-69: a new user message — including an answer to a question the agent
     // asked — can authorize a call an earlier review refused. Drop the cached
@@ -683,13 +683,13 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
     }
   }
 
-  // Local telemetry (ON by default since 2026-12-29; `telemetry.enabled: false` opts out): persist every decision and lifecycle
+  // Local telemetry (OFF by default; `telemetry.enabled: true` opts in): persist every decision and lifecycle
   // event to a local SQLite DB for later analysis. Nothing is uploaded; the DB
   // stays on this machine and is never part of the published package. Set up
   // LAST so the startup event sees the final tier and auto-review config.
   // Registered as an effect so the SQLite handle is closed on plugin unload —
   // an open handle keeps the process alive and leaks per hot-swap (review B10).
-  if (config.telemetry?.enabled !== false) {
+  if (config.telemetry?.enabled === true) {
     ctx.effect(() => {
       core.telemetry = new Telemetry(config.telemetry?.dbPath, config.telemetry?.retentionDays)
       // R16: the first write failure is said out loud (every session's next tool result + trajectory), not only counted.
@@ -697,7 +697,10 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
         core.notifyAll(`[vibe-guard] ${m}`)
         try { core.trajectory?.record('event', null, { kind: 'telemetry-failure', message: m }) } catch { /* nothing left */ }
       }
+      let version: string | null = null
+      try { version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version } catch { /* optional */ }
       core.telemetry.event('startup', null, {
+        version,
         dbPath: core.telemetry.dbPath,
         tier: core.currentTier(),
         autoReview: core.autoReview === null ? null

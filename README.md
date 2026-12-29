@@ -246,3 +246,7 @@ More: [WHAT-IT-DOES.md](WHAT-IT-DOES.md) (behavior as built).
 ## License
 
 MIT
+
+## Telemetry (opt-in)
+
+Off by default. Set `telemetry: { enabled: true }` in the plugin config to log every decision to `~/.dsh/vibe-guard/telemetry.sqlite` (local only, 30-day retention, secrets masked). Analyse with `node scripts/analyze-telemetry.mjs`. The persisted decision log in the tab needs it on.

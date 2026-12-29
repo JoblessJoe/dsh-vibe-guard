@@ -74,7 +74,7 @@ export class VibeGuard {
    * audit decision and lifecycle event is persisted to a local SQLite DB for
    * later analysis. Fail-safe: a broken sink never affects decisions.
    */
-  telemetry: import('./telemetry.ts').Telemetry | null = null
+  telemetry: import('./tools/telemetry.ts').Telemetry | null = null
   /**
    * Trajectory sink (trajectory.ts): the same decisions and events written into
    * the dsh session log as ignorable plugin records. Null = off (tests, hosts
