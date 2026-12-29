@@ -503,7 +503,7 @@ export function createGate(guard: VibeGuard) {
     // guarantee is about writing and reading memory, not deleting or fetching.
     // A confirmed user deny rule still wins over the memory bypass (the docs call deny
     // rules the one hard wall): a rule written against a memory path is the user's choice.
-    if (guard.isMemoryWriteRescan(call) && guard.rules.denyMatch(scope, call.paths[0] ?? null, call.hosts, project) === undefined) {
+    if (guard.isMemoryWriteRescan(call) && guard.rules.denyMatch(scope, call.paths, call.hosts, project) === undefined) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
@@ -518,7 +518,7 @@ export function createGate(guard: VibeGuard) {
     // A user-written deny / never-read rule is never lifted. Every host of the
     // call is checked against the deny rules (BUG-57).
     if (guard.reflect !== null && call.cls === 'secrets'
-      && guard.rules.denyMatch(scope, call.paths[0] ?? null, call.hosts, project) === undefined
+      && guard.rules.denyMatch(scope, call.paths, call.hosts, project) === undefined
       && guard.reflect.takeEscalation(scope, call.fingerprint)) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
@@ -544,6 +544,7 @@ export function createGate(guard: VibeGuard) {
       // A rule is keyed on its action and its resolved target, so a deny rule for
       // folder x covers a write inside x from any tool.
       path: isRule ? ruleTargetPath(args, root) : (call.paths[0] ?? null),
+      paths: isRule ? undefined : call.paths,
       ruleAction: isRule ? String(args.action ?? '') : call.fingerprint,
       commandPart: call.commandPart,
       opaque: call.opaque,

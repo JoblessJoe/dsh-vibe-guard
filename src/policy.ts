@@ -14,6 +14,9 @@ import { capabilityFor, type Capability, type CapabilityRegistry } from './capab
 import { NetworkGate, suggestedAlternative } from './network.ts'
 import type { Rule, RuleStore } from './rules.ts'
 
+/** A command that walks directories: a deny rule on a child also covers a parent operand (`grep -r x ~`, `rm -rf ~`). */
+const RECURSIVE = /(^|\s)(-[A-Za-z]*[rR]\b|--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\s)|\b(find|du|tar|rsync|zip|rg|ag|tree)\b/
+
 export type Mode = 'auto' | 'ask' | 'deny'
 
 /** The agent-facing line on every blocked call: escalate, do not work around it. */
@@ -86,6 +89,8 @@ export interface PolicyInput {
   capability?: Capability
   /** Resolved target path, for a path-prefix rule. */
   path?: string | null
+  /** R7: EVERY resolved path of the call — a deny rule matches on any of them. */
+  paths?: string[]
   /** The action a rule is keyed on: class name or normalized command AST. */
   ruleAction?: string
   /** Normalized command part of this call, matched against a rule action. */
@@ -142,13 +147,13 @@ function isFetchSegment(segment: string): boolean {
     if (!a.startsWith('-')) continue
     if (a.startsWith('--')) {
       const name = /^--([a-z0-9-]+)/i.exec(a)?.[1] ?? ''
-      if (/^(data|data-raw|data-binary|data-urlencode|data-ascii|form|form-string|upload|upload-file|post|put|output|request|request-target|head)$/.test(name)) return false
+      if (/^(data|data-raw|data-binary|data-urlencode|data-ascii|form|form-string|upload|upload-file|post|put|output|request|request-target|head|json|config|user|proxy-user|post-file|post-data|body-file|body-data|method|input-file|directory-prefix)$/.test(name)) return false
       continue
     }
     // Pure short cluster: -o/-O write a file, and combined forms (-qO, -Oq)
     // carry them — the old word-boundary check missed those.
-    if (/^-[^-=]+$/.test(a) && /[oO]/.test(a)) return false
-    if (/^-([dFT])$/.test(a)) return false // -d data, -F form, -T upload-file
+    // R1: also attached values (`-d@f`, `-ofile`) and body/auth/config flags anywhere in a cluster.
+    if (/^-[A-Za-z]*[doOFTKuiP]/.test(a)) return false // -d data, -F form, -T upload-file, -K config, -u auth, -i input list
   }
   // -X POST|PUT|PATCH|DELETE (with or without a separator: -XPOST).
   if (/(^|\s)-X\s*(POST|PUT|PATCH|DELETE)/i.test(segment)) return false
@@ -157,6 +162,51 @@ function isFetchSegment(segment: string): boolean {
 
 /** Pipe tails that only read: head/tail/grep/jq/wc/sort/uniq/cut, no chaining. */
 const FILTER_SEGMENT = /^\s*(head|tail|grep|jq|wc|sort|uniq|cut)\b[^;&`$\n()<>]*$/
+
+/**
+ * R3: network calls that are not "fetch a page": force/delete pushes, repo deletion, package
+ * installs and publishes (arbitrary install scripts), containers with a host mount or
+ * privileges, cloud deletes, `rsync --delete`. Plain `git push/pull/fetch`, `curl` GETs, `docker ps/build`
+ * and local runners (`npm test`) are NOT risky. A risky call never rides an allowlisted domain,
+ * the fetch auto-pass or a capability grant; only the user's exact-command grant or allow rule lifts it.
+ */
+export function isRiskyNetwork(command: string): boolean {
+  const { parts } = splitCommand(command)
+  return parts.some((part) => {
+    const argv = words(part)
+    const cmd = argv[0] === 'command' || argv[0] === 'nice' || argv[0] === 'nohup' || argv[0] === 'sudo' ? argv[1] ?? '' : argv[0] ?? ''
+    const rest = argv.slice(argv.indexOf(cmd) + 1)
+    const sub = rest.find((a) => !a.startsWith('-')) ?? ''
+    const flags = rest.filter((a) => a.startsWith('-'))
+    switch (cmd) {
+      case 'git': {
+        if (sub !== 'push') return false
+        const args = rest.slice(rest.indexOf('push') + 1)
+        return args.some((a) => /^--(force|force-with-lease|force-if-includes|delete|mirror|prune)\b/.test(a) || /^-[A-Za-z]*[fd]/.test(a) && !a.startsWith('--') || /^[:+]./.test(a))
+      }
+      case 'gh': return argv.some((a) => /^delete$/i.test(a) || /^(archive|transfer)$/.test(a)) || (sub === 'api' && /(^|\s)(-X|--method)[\s=]*(?!GET\b)[A-Za-z]/i.test(part))
+      case 'npm': case 'pnpm': case 'yarn': case 'npx': case 'bunx': case 'uvx': case 'pipx': case 'pip': case 'pip3': case 'uv': case 'poetry': case 'cargo': case 'go':
+        return ['npx', 'bunx', 'uvx', 'pipx'].includes(cmd) || ['install', 'i', 'ci', 'add', 'remove', 'uninstall', 'update', 'upgrade', 'publish', 'get'].includes(sub)
+      case 'apt': case 'apt-get': case 'dnf': case 'pacman': case 'brew': return sub !== '' && !['search', 'show', 'info', 'list', 'policy', 'depends', 'rdepends', 'outdated'].includes(sub)
+      case 'docker': case 'podman': {
+        if (!['run', 'create', 'exec', 'compose'].includes(sub)) return false
+        if (flags.some((a) => /^--(privileged|pid=host|net=host|network=host|userns=host|cap-add|device|security-opt)/.test(a))) return true
+        for (let i = 0; i < rest.length; i++) {
+          const a = rest[i]
+          const v = a === '-v' || a === '--volume' || a === '--mount' ? rest[i + 1] ?? '' : /^(-v|--volume=|--mount=)/.test(a) ? a.replace(/^(-v|--volume=|--mount=)/, '') : null
+          if (v === null) continue
+          const src = (/source=([^,]+)|src=([^,]+)/.exec(v)?.slice(1).find(Boolean)) ?? v.split(':')[0]
+          if (/^(\/|~|\$HOME)/.test(src) && /^(\/|~|\$HOME)(?:$|etc|root|home|var|usr|boot|proc|sys|dev|mnt|opt|srv|lib|bin|sbin|run|\/)/.test(src) && !/^\/home\/[^/]+\/(work|projects?|src)\b/.test(src)) return true
+          if (/docker\.sock|podman\.sock/.test(src)) return true
+        }
+        return false
+      }
+      case 'rsync': return flags.some((a) => /^--(delete|remove-source-files)/.test(a))
+      case 'aws': case 'gcloud': return argv.some((a) => /^(rm|rb|delete|terminate|destroy|remove)([-_]|$)/.test(a))
+      default: return false
+    }
+  })
+}
 
 export class Policy {
   table: ClassTable
@@ -203,7 +253,7 @@ export class Policy {
     // 2. User deny rules, permanent once written. A host deny rule matches when
     // ANY host of a compound command is its target (BUG-57).
     if (this.rules !== null) {
-      const deny = this.rules.denyMatch(input.scope, input.path ?? null, input.hosts ?? input.host, input.project)
+      const deny = this.rules.denyMatch(input.scope, input.paths ?? input.path ?? null, input.hosts ?? input.host, input.project, RECURSIVE.test(input.command))
       if (deny !== undefined) {
         const reason = `deny tier: user rule "${deny.text}" (confirmed ${new Date(deny.at).toISOString()}) covers this call. A deny rule cannot be overridden by an allow rule, a grant, or a tier change.`
         return {
@@ -216,7 +266,8 @@ export class Policy {
     // 2. Network default-deny. An unlisted domain is not a grant, even if the
     //    class is set to auto. A listed domain resolves to auto — the allowlist
     //    entry is itself user-sourced evidence.
-    if (input.cls === 'network') {
+    const risky = input.cls === 'network' && isRiskyNetwork(input.command)
+    if (input.cls === 'network' && !risky) {
       // BUG-57: EVERY host of a compound command is checked. The old version
       // keyed on `host` (the first one) only, so `ssh allowed && curl evil`
       // auto-passed behind the allowed host. A network call with no host at
@@ -263,7 +314,7 @@ export class Policy {
 
     // 4. User allow rule — authority is the confirmed call, keyed on the action,
     // never a glob. A deny rule has already been checked above and always wins.
-    if (this.rules !== null) {
+    if (this.rules !== null && input.opaque !== true) { // R6: an allow rule never lifts a command the parser cannot read
       const allow = this.rules.allowMatch(input.scope, input.ruleAction ?? input.fingerprint, input.commandPart ?? '', input.project)
       if (allow !== undefined) {
         const reason = `auto: user rule "${allow.text}" (confirmed ${new Date(allow.at).toISOString()}, scope ${allow.scope}) allows this action.`
@@ -274,7 +325,7 @@ export class Policy {
     // 5. Capability grant, checked against the capability THIS call needs — a
     // tool-wide `read` grant must not auto-allow a destructive call.
     const needed = input.capability ?? capabilityFor(input.cls, input.host ?? null)
-    const capGrant = this.capabilities.granted(input.tool, needed, input.scope)
+    const capGrant = risky ? undefined : this.capabilities.granted(input.tool, needed, input.scope)
     if (capGrant !== undefined) {
       const reason = `auto: capability grant ${capGrant.capability.kind} for tool "${input.tool}" (granted ${new Date(capGrant.grantedAt).toISOString()}).`
       return { mode: 'auto', reason, provenance: capGrant.source === 'user' ? 'user-instruction' : 'approval-click', displayReason: { en: reason } }
@@ -317,7 +368,11 @@ export class Policy {
       return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, hint: ESCALATE_HINT }
     }
 
-    const mode = this.table[input.cls] ?? 'ask'
+    const mode = risky ? 'ask' : this.table[input.cls] ?? 'ask'
+    if (risky) {
+      const reason = `ask: ${input.command} is a risky network operation (force/delete push, repo delete, install/publish, host-mounting container, cloud delete). The LLM reviewer decides.`
+      return { mode: 'ask', reason, provenance: 'class-default', displayReason: { en: reason }, agentReason: 'risky network operation: it is not auto-allowed.', hint: ESCALATE_HINT }
+    }
     // A class the user set to deny is not a wall: it becomes an escalation, so the
     // user can still approve this one call. Only the secrets tier and a user deny
     // rule block outright, and both say so in their hint.

@@ -150,12 +150,15 @@ export class RuleStore {
    *  A `project`-scoped rule matches when `project` equals its scope key.
    *  `host` may be one host or every host of a compound command: a deny rule for
    *  a domain matches when ANY host of the call is that domain (BUG-57). */
-  denyMatch(scopeKey: string, path: string | null, host: string | readonly string[] | null, project?: string): Rule | undefined {
+  denyMatch(scopeKey: string, path: string | readonly string[] | null, host: string | readonly string[] | null, project?: string, recursive = false): Rule | undefined {
+    const paths = path === null ? [] : typeof path === 'string' ? [path] : path
     const hosts = host === null ? [] : Array.isArray(host) ? (host as readonly string[]) : [host]
     return this.live(scopeKey, project).find((r) => {
       if (r.effect !== 'deny' && r.effect !== 'never-read') return false
       if (r.target === null) return false
-      if (path !== null && (path === r.target || path.startsWith(r.target.endsWith('/') ? r.target : `${r.target}/`))) return true
+      // R7: every path of the call, not just the first. A recursive command that names an ANCESTOR of the target walks into it.
+      const t = r.target
+      if (paths.some((p) => p === t || p.startsWith(t.endsWith('/') ? t : `${t}/`) || (recursive && t.startsWith(p.endsWith('/') ? p : `${p}/`)))) return true
       if (hosts.some((h) => h === r.target)) return true
       return false
     })
@@ -169,11 +172,18 @@ export class RuleStore {
    * scope key.
    */
   allowMatch(scopeKey: string, action: string, commandPart: string, project?: string): Rule | undefined {
-    return this.live(scopeKey, project).find((r) => {
-      if (r.effect !== 'allow') return false
-      if (r.action === action || r.action === commandPart) return true
-      return commandPart.startsWith(`${r.action} `)
-    })
+    const live = this.live(scopeKey, project).filter((r) => r.effect === 'allow')
+    const exact = live.find((r) => r.action === action || r.action === commandPart)
+    if (exact !== undefined) return exact
+    // R6: a compound command (`commandPart` = parts joined by ` ; `) is allowed only when EVERY part is covered by
+    // an allow rule — `git commit -m x ; rm -rf y` is not "git commit".
+    let first: Rule | undefined
+    for (const part of commandPart.split(' ; ')) {
+      const hit = live.find((r) => r.action === part || part.startsWith(`${r.action} `))
+      if (hit === undefined) return undefined
+      first ??= hit
+    }
+    return first
   }
 
   private live(scopeKey: string, project?: string): Rule[] {
