@@ -15,6 +15,7 @@ import type { Tier } from './tier.ts'
 import type { RulesheetFile } from './rulesheet-store.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { redactText, redactValue } from './redact.ts'
+import { userNamedProject, USER_PROJECT_CLASSES } from './gate.ts'
 
 /** Same marker as gate.ts CHAT_TAG (kept literal: gate.ts imports the guard, not the routes). */
 const CHAT_TAG_R = '[vibe-guard]'
@@ -184,13 +185,20 @@ export function buildRoutes(
           cls: call.cls, fingerprint: call.fingerprint, scope: session, host: call.hosts[0] ?? null, hosts: call.hosts,
           tool: 'bash', command: call.summary, path: call.paths[0] ?? null, ruleAction: call.fingerprint,
           commandPart: call.commandPart, opaque: call.opaque, insideWorkspace: call.insideWorkspace,
-          project: guard.sessionRoot?.(session) ?? undefined,
+          project: guard.sessionRoot?.(session) ?? undefined, webResearch: guard.userText?.webResearchActive(session) === true,
         })
+        // R21: mirror the gate's host-side steps so "would it run?" is not wrong. Same order as the
+        // gate: memory write, then tier stand-down, then the user-named-project fast-path.
+        let { mode, reason, provenance } = { mode: res.mode as string, reason: res.agentReason ?? res.reason, provenance: res.provenance as string }
+        const memoryWrite = guard.isMemoryWrite(call, root)
+        if (memoryWrite && res.mode !== 'deny') { mode = 'auto'; reason = "auto: memory write — the agent's own memory files are never blocked."; provenance = 'class-default' }
+        else if (guard.currentTier(session) === 'ask' && call.cls !== 'secrets' && call.cls !== 'rule-write' && mode !== 'deny') { mode = 'auto'; reason = "auto: Vibe Guard is off for this session — the host's own rules decide."; provenance = 'class-default' }
+        else if (mode === 'ask' && USER_PROJECT_CLASSES.has(call.cls) && !call.opaque && userNamedProject(guard, session, call.paths)) { mode = 'auto'; reason = 'auto: the user named this project in their own messages.'; provenance = 'user-instruction' }
         return json(redactValue({
-          ok: true, root, cls: call.cls, summary: call.summary, fingerprint: call.fingerprint, paths: call.paths,
+          ok: true, root: guard.sessionRoot?.(session) ?? null, cls: call.cls, summary: call.summary, fingerprint: call.fingerprint, paths: call.paths,
           hosts: call.hosts, opaque: call.opaque, insideWorkspace: call.insideWorkspace,
-          memoryWrite: guard.isMemoryWrite(call),
-          mode: res.mode, reason: res.agentReason ?? res.reason, provenance: res.provenance, hint: res.hint ?? null,
+          memoryWrite, mode, reason, provenance, hint: res.hint ?? null,
+          note: mode === 'ask' ? 'ask = would go to the reviewer (auto tier) or to you (ask tier)' : undefined,
         }))
       },
     },
@@ -215,7 +223,9 @@ export function buildRoutes(
         const hit = guard.telemetry?.suggestions(3).find((s) => s.fingerprint === body.fingerprint)
         if (hit === undefined) return json({ ok: false, code: 'notSuggested' }, 404)
         const cur = guard.rulesheets.view()
-        const line = `The user routinely approves this exact command (approved ${hit.n}×): ${redactText(hit.command)}`
+        // R12: the text is re-derived HERE from telemetry (the body only names a fingerprint),
+        // collapsed to one line so it cannot add rulesheet-looking lines.
+        const line = `The user routinely approves this exact command (approved ${hit.n}×): ${redactText(hit.command).replace(/[\s\u0085]+/g, ' ').trim().slice(0, 300)}`
         if (cur.allow.includes(line)) return json({ ok: true, rulesheet: cur })
         const res = guard.rulesheets.save({ ...cur, allow: [...cur.allow, line] })
         if (!res.ok) return json({ ok: false, code: res.code }, 400)

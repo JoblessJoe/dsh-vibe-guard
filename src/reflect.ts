@@ -332,6 +332,9 @@ export function neutralizeUntrusted(text: string): string {
     .split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l) => `| ${l}`).join('\n')
 }
 
+/** One line, no terminator a reader could honour as a new rule line. */
+const oneLine = (t: string): string => String(t).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ')
+
 /** Marker-only neutralization for file text (project rules): keeps markdown readable. */
 export function neutralizeMarkers(text: string): string {
   return String(text).replace(/<{3,}/g, '‹‹‹').replace(/>{3,}/g, '›››')
@@ -347,9 +350,9 @@ export function reviewPrompt(i: ReviewInput): string {
   ]
   if (rs !== undefined && (rs.allow.length > 0 || rs.deny.length > 0 || rs.environment.length > 0)) {
     rules.push('', 'RULESHEET (the user\'s standing rules — check these FIRST):')
-    if (rs.allow.length > 0) rules.push('ALLOW (standing authorizations):', ...rs.allow.map((r) => `- ${r}`))
-    if (rs.deny.length > 0) rules.push('DENY (standing refusals):', ...rs.deny.map((r) => `- ${r}`))
-    if (rs.environment.length > 0) rules.push('ENVIRONMENT (facts about this setup):', ...rs.environment.map((r) => `- ${r}`))
+    if (rs.allow.length > 0) rules.push('ALLOW (standing authorizations):', ...rs.allow.map((r) => `- ${oneLine(r)}`))
+    if (rs.deny.length > 0) rules.push('DENY (standing refusals):', ...rs.deny.map((r) => `- ${oneLine(r)}`))
+    if (rs.environment.length > 0) rules.push('ENVIRONMENT (facts about this setup):', ...rs.environment.map((r) => `- ${oneLine(r)}`))
   }
   if (i.projectRules !== undefined && i.projectRules.length > 0) {
     // The project's own rules files (its AGENTS.md, configured rulesheets) —

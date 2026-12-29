@@ -81,7 +81,7 @@ test('a question reply is recorded as the user readable answer', () => {
   const recent = t.recent('s1')
   assert.equal(recent.length, 1)
   assert.match(recent[0], /pls you do the drop table/, 'the custom answer text is kept')
-  assert.match(recent[0], /stale stripe table/, 'the question is labelled as agent context')
+  assert.doesNotMatch(recent[0], /stale stripe table/, 'R9: agent question text is never stored as the user\'s words')
 })
 
 test('selected-only answers are recorded too', () => {

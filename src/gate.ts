@@ -121,7 +121,7 @@ function userNamed(messages: string[], needle: string): boolean {
  * reads and writes only — destructive, network, secrets and rule-write keep
  * their gating, and everything else still reaches the reviewer.
  */
-const USER_PROJECT_CLASSES = new Set(['read-only', 'workspace-write', 'outside-workspace'])
+export const USER_PROJECT_CLASSES = new Set(['read-only', 'workspace-write', 'outside-workspace'])
 
 /**
  * Directory names too generic to count as "a project the user named": a
@@ -323,9 +323,14 @@ function secs(ms: number): string {
 
 /** The reviewer's one-sentence reason as a quoted dash clause; '' when it gave none. */
 const REASON_QUOTE_CAP = 160
+/** R17: agent-sourced text embedded in a guard line must stay one line and cannot carry the marker. */
+function inertLine(text: string): string {
+  return String(text).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ').split(CHAT_TAG).join('[vibe-guard ]')
+}
+
 function reasonClause(reason: string | null | undefined): string {
   if (reason === null || reason === undefined || reason.trim() === '') return ''
-  const capped = reason.trim()
+  const capped = inertLine(reason.trim())
   const shown = capped.length > REASON_QUOTE_CAP ? `${capped.slice(0, REASON_QUOTE_CAP - 1).trimEnd()}…` : capped
   return ` — "${shown}"`
 }
@@ -452,7 +457,7 @@ export function createGate(guard: VibeGuard) {
     // Recorded on every decision row of this call and named in the chat (B1/T7).
     const sandbox = wantsEscalation ? String(args.sandbox_permissions) : undefined
     const sandboxField = sandbox !== undefined ? { sandbox } : {}
-    const sandboxLine = `${CHAT_TAG} this call ran with the sandbox raised to ${sandbox}${String(args.justification ?? '') !== '' ? ` (reason given: "${String(args.justification).slice(0, 160)}")` : ''}.`
+    const sandboxLine = `${CHAT_TAG} this call ran with the sandbox raised to ${sandbox}${String(args.justification ?? '') !== '' ? ` (reason given: "${inertLine(String(args.justification).slice(0, 160))}")` : ''}.`
     /**
      * The `next()` exit for a call that may carry a sandbox escalation.
      * `preApproved` is for the exits where the call is already cleared — the
@@ -503,7 +508,7 @@ export function createGate(guard: VibeGuard) {
     // guarantee is about writing and reading memory, not deleting or fetching.
     // A confirmed user deny rule still wins over the memory bypass (the docs call deny
     // rules the one hard wall): a rule written against a memory path is the user's choice.
-    if (guard.isMemoryWriteRescan(call) && guard.rules.denyMatch(scope, call.paths, call.hosts, project) === undefined) {
+    if (guard.isMemoryWriteRescan(call, Date.now(), root) && guard.rules.denyMatch(scope, call.paths, call.hosts, project) === undefined) {
       guard.audit.record({
         id: exec.callId ?? crypto.randomUUID(), at: Date.now(), session: scope, tool: exec.name,
         command: call.summary, fingerprint: call.fingerprint, cls: call.cls, outcome: 'auto',
@@ -527,7 +532,7 @@ export function createGate(guard: VibeGuard) {
         latencyMs: performance.now() - t0,
       })
       // A secrets read is never chat-silent, even when the user approved it.
-      chatNote(guard, exec.callId, `${CHAT_TAG} allowed a secrets-class call (${call.summary.slice(0, 120)}): you approved an escalation for this exact command.`, false)
+      chatNote(guard, exec.callId, `${CHAT_TAG} allowed a secrets-class call (${inertLine(call.summary.slice(0, 120))}): you approved an escalation for this exact command.`, false)
       return allowOrBlockEscalation(true)
     }
 
@@ -583,7 +588,7 @@ export function createGate(guard: VibeGuard) {
       resolution.provenance = 'user-instruction'
       reason = `auto: the user named this project in their own messages — reads/writes inside it are never blocked.`
       // Visible, not silent: this skips review, so the chat says which path rode it.
-      chatNote(guard, exec.callId, `${CHAT_TAG} allowed without review: you named this project in your messages (${call.paths[0] ?? call.summary}).`, false)
+      chatNote(guard, exec.callId, `${CHAT_TAG} allowed without review: you named this project in your messages (${inertLine(call.paths[0] ?? call.summary)}).`, false)
     }
 
     const decision = {
@@ -637,8 +642,8 @@ export function createGate(guard: VibeGuard) {
         // Read the reason BEFORE takeVerdict consumes the stored verdict.
         const rReason = guard.reflect.peekReason(scope, call.fingerprint)
         guard.reflect.takeVerdict(scope, call.fingerprint)
-        guard.audit.record({ ...decision, outcome: 'auto', provenance: 'user-instruction',
-          reason: 'auto: a separate reviewer found your typed messages authorize this call.' })
+        guard.audit.record({ ...decision, outcome: 'auto', provenance: 'reviewer',
+          reason: "auto: a separate reviewer (cached verdict) found your typed messages authorize this call." })
         chatNote(guard, exec.callId, `${CHAT_TAG} reviewer allowed this flagged call (${call.cls}) — the reviewer's stored verdict for this exact command applies${reasonClause(rReason)}`, false)
         return allowOrBlockEscalation(true)
       }

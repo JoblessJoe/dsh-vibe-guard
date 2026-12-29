@@ -222,8 +222,8 @@ export class Telemetry {
     if (this.db === null || this.dead) return []
     try {
       return this.db.prepare(`SELECT fingerprint, MAX(command) AS command, cls, COUNT(*) AS n FROM decisions
-        WHERE outcome = 'auto' AND provenance = 'approval-click' AND fingerprint != ''
-        GROUP BY fingerprint, cls HAVING COUNT(*) >= ? ORDER BY n DESC LIMIT 50`).all(Math.max(2, Math.floor(min))) as any
+        WHERE outcome = 'auto' AND provenance = 'approval-click' AND fingerprint != '' AND cls NOT IN ('secrets', 'rule-write')
+        GROUP BY fingerprint, cls HAVING COUNT(*) >= ? ORDER BY n DESC LIMIT 50`).all(Math.max(3, Math.floor(min))) as any
     } catch (e) {
       logWarn('telemetry', 'suggestions query failed', e)
       return []
