@@ -181,6 +181,55 @@ export class Telemetry {
     }
   }
 
+
+  /**
+   * C1/C5: persisted decisions (survive a restart), filtered, newest first. Rows
+   * are already redacted at write time; `review` (the reviewer's prompt + answer
+   * for the same session+command) is re-redacted on the way out.
+   * ponytail: review join is by (session, command) text, not callId — the review
+   * event carries no callId; add one if repeats of one command in a session confuse it.
+   */
+  query(f: { session?: string; outcome?: string; cls?: string; since?: number; until?: number; limit?: number; withReview?: boolean } = {}): Array<Record<string, unknown>> {
+    if (this.db === null || this.dead) return []
+    try {
+      const where: string[] = []
+      const args: Array<string | number> = []
+      if (f.session) { where.push('session = ?'); args.push(f.session) }
+      if (f.outcome) { where.push('outcome = ?'); args.push(f.outcome) }
+      if (f.cls) { where.push('cls = ?'); args.push(f.cls) }
+      if (f.since !== undefined) { where.push('at >= ?'); args.push(f.since) }
+      if (f.until !== undefined) { where.push('at <= ?'); args.push(f.until) }
+      const limit = Math.min(Math.max(1, Math.floor(f.limit ?? 200)), 5000)
+      const rows = this.db.prepare(`SELECT id, at, session, tool, command, fingerprint, cls, outcome, reason, provenance, latency_ms AS latencyMs
+        FROM decisions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY at DESC LIMIT ${limit}`).all(...args) as Array<Record<string, any>>
+      if (f.withReview !== true) return rows
+      const rev = this.db.prepare(`SELECT detail FROM events WHERE kind = 'review' AND session = ? AND json_extract(detail, '$.command') = ? AND at <= ? ORDER BY at DESC LIMIT 1`)
+      for (const r of rows) {
+        try {
+          const e = rev.get(r.session, r.command, r.at + 60_000) as { detail?: string } | undefined
+          if (e?.detail) r.review = redactValue(JSON.parse(e.detail))
+        } catch { /* no review for this row */ }
+      }
+      return rows
+    } catch (e) {
+      logWarn('telemetry', 'decision query failed', e)
+      return []
+    }
+  }
+
+  /** C4: fingerprints the user approved by click at least `min` times — rule candidates. */
+  suggestions(min = 3): Array<{ fingerprint: string; command: string; cls: string; n: number }> {
+    if (this.db === null || this.dead) return []
+    try {
+      return this.db.prepare(`SELECT fingerprint, MAX(command) AS command, cls, COUNT(*) AS n FROM decisions
+        WHERE outcome = 'auto' AND provenance = 'approval-click' AND fingerprint != ''
+        GROUP BY fingerprint, cls HAVING COUNT(*) >= ? ORDER BY n DESC LIMIT 50`).all(Math.max(2, Math.floor(min))) as any
+    } catch (e) {
+      logWarn('telemetry', 'suggestions query failed', e)
+      return []
+    }
+  }
+
   /** Close the database. Called on plugin unload (index.ts registers the
    *  disposer through ctx.effect) and by tests — an open node:sqlite handle
    *  keeps the process alive. */
