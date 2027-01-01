@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { STRICT_TABLE } from '../src/policy.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, createDenialRewriter, CHAT_TAG } from '../src/gate.ts'
+import { createGate, createDenialRewriter, CHAT_TAG } from '../src/gate/index.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { Trajectory } from '../src/trajectory.ts'
 

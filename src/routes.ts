@@ -15,7 +15,7 @@ import type { Tier } from './tier.ts'
 import type { RulesheetFile } from './rulesheet-store.ts'
 import { classify, resolvePath } from './classifier.ts'
 import { redactText, redactValue } from './redact.ts'
-import { userNamedProject, USER_PROJECT_CLASSES } from './gate.ts'
+import { userNamedProject, USER_PROJECT_CLASSES } from './gate/index.ts'
 
 /** Same marker as gate.ts CHAT_TAG (kept literal: gate.ts imports the guard, not the routes). */
 const CHAT_TAG_R = '[vibe-guard]'

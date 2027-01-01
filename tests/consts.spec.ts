@@ -6,14 +6,20 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 import { CALL_MAP_CAP, GRANT_TTL_MS, USER_MSG_KEEP } from '../src/consts.ts'
 import { GUIDE_BLOCK_NOTE, NEGATION_SOURCE, OWN_STORE, REVIEWER_FAILURE_HEAD, blockedLead } from '../src/strings.ts'
-import { classifierDenyReason } from '../src/gate.ts'
+import { classifierDenyReason } from '../src/gate/index.ts'
 import { GRANT_TTL_MS as LEDGER_TTL } from '../src/ledger.ts'
 import { CAPABILITY_TTL_MS } from '../src/capabilities.ts'
 import { TIER_FILE, RULES_FILE, TELEMETRY_DB } from '../src/paths.ts'
+
+/** All source of the gate module (it is split across files under src/gate). */
+function readGateSources(): string {
+  const dir = new URL('../src/gate/', import.meta.url)
+  return readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
+}
 
 test('the grant TTL is ONE definition, shared by ledger and capabilities', () => {
   assert.equal(LEDGER_TTL, GRANT_TTL_MS)
@@ -23,7 +29,7 @@ test('the grant TTL is ONE definition, shared by ledger and capabilities', () =>
 
 test('the map cap is exactly CALL_MAP_CAP and the check is >= (steady state = CAP, not CAP+1)', () => {
   assert.equal(CALL_MAP_CAP, 500)
-  const src = readFileSync(new URL('../src/gate.ts', import.meta.url), 'utf8')
+  const src = readGateSources()
   // Every capped-map insert checks `size >= CALL_MAP_CAP` BEFORE the set; the
   // old `> 500` / `> CHAT_NOTE_CAP` left each map at CAP+1 (LOW-11).
   const checks = [...src.matchAll(/\.size (>|>=) (?:CALL_MAP_CAP|500|CHAT_NOTE_CAP)/g)]
@@ -59,7 +65,7 @@ test('the negation word list is one shared source, compiled on both sides', () =
   // The gate's userNamed and the tracker's researchRequested both build their
   // negation check from NEGATION_SOURCE — the drift-prone part (the word list)
   // has exactly one definition. The WINDOWS stay module-local on purpose.
-  const gateSrc = readFileSync(new URL('../src/gate.ts', import.meta.url), 'utf8')
+  const gateSrc = readGateSources()
   const trackerSrc = readFileSync(new URL('../src/user-text.ts', import.meta.url), 'utf8')
   assert.match(gateSrc, /new RegExp\(NEGATION_SOURCE/, 'gate.ts compiles the shared source')
   assert.match(trackerSrc, /new RegExp\(`\$\{NEGATION_SOURCE\}/, 'user-text.ts compiles the shared source')

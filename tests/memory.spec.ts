@@ -16,7 +16,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createGate, createAnswerer } from '../src/gate.ts'
+import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { RuleStore } from '../src/rules.ts'
 import { UserTextTracker } from '../src/user-text.ts'

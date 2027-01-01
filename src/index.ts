@@ -29,7 +29,7 @@ import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
 import { VibeGuard, capabilitiesForTool, statusScope, type VibeGuardView } from './guard.ts'
 import { DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { createGate, createAnswerer, createDenialRewriter, justifyOutcome, justifyToolCall } from './gate.ts'
+import { createGate, createAnswerer, createDenialRewriter, justifyOutcome, justifyToolCall } from './gate/index.ts'
 import { buildRoutes } from './routes.ts'
 import { TOOL_DEFINITIONS } from './tools.ts'
 import { RuleStore, type SourceCheck } from './rules.ts'
@@ -730,6 +730,6 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
 }
 
 export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView, AutoReviewConfig }
-export { createGate, createAnswerer, createDenialRewriter } from './gate.ts'
+export { createGate, createAnswerer, createDenialRewriter } from './gate/index.ts'
 export { resolvePath } from './classifier.ts'
 export { VibeGuard } from './guard.ts'

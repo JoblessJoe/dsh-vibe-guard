@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 
 import { classify, resolvePath, isSecretPath } from '../src/classifier.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { createGate } from '../src/gate.ts'
+import { createGate } from '../src/gate/index.ts'
 import { DEFAULT_TABLE } from '../src/policy.ts'
 import { RuleStore, type RuleEffect } from '../src/rules.ts'
 

@@ -24,7 +24,7 @@ import assert from 'node:assert/strict'
 
 const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, createAnswerer, createDenialRewriter, decideAutoTier } from '../src/gate.ts'
+import { createGate, createAnswerer, createDenialRewriter, decideAutoTier } from '../src/gate/index.ts'
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
@@ -273,7 +273,7 @@ test('deterministic blocks never say a user decision is pending or that a review
 })
 
 test('vibe_guard_justify says refused / failed in the auto tier, never a bare "ask"', async () => {
-  const { justifyOutcome } = await import('../src/gate.ts')
+  const { justifyOutcome } = await import('../src/gate/index.ts')
   const g = new VibeGuard()
   g.reflect = new Reflector(async () => ({ v: 'ask', reason: 'beyond the task' }) as any)
   const input = { scope: 's1', command: 'x', cls: 'exec', reason: '', userMessages: [] } as ReviewInput
@@ -291,7 +291,7 @@ test('vibe_guard_justify says refused / failed in the auto tier, never a bare "a
 })
 
 test('block text: a reasonless refusal says so; only the classifier is told chat can unblock it', async () => {
-  const { classifierDenyReason } = await import('../src/gate.ts')
+  const { classifierDenyReason } = await import('../src/gate/index.ts')
   const cls = classifierDenyReason('auto-approval classifier', 'the auto-approval classifier refused it (it gave no reason)')
   assert.match(cls, /gave no reason/)
   assert.match(cls, /says in chat that they want this/)

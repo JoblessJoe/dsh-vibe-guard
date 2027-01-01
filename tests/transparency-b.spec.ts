@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, createDenialRewriter, decideAutoTier, chatNoteAppend, CHAT_TAG } from '../src/gate.ts'
+import { createGate, createDenialRewriter, decideAutoTier, chatNoteAppend, CHAT_TAG } from '../src/gate/index.ts'
 import { Trajectory } from '../src/trajectory.ts'
 import { guideText } from '../src/index.ts'
 

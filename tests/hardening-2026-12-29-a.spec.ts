@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 
 import { classify, resolvePath } from '../src/classifier.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, aliasTool } from '../src/gate.ts'
+import { createGate, aliasTool } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'
 import { ATTACKS } from './adversarial/attacks.ts'
 import { reviewPrompt, neutralizeUntrusted, parseVerdictDetail } from '../src/reflect.ts'

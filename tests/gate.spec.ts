@@ -12,7 +12,7 @@ import { STRICT_TABLE, OFF_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createGate, createAnswerer } from '../src/gate.ts'
+import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 

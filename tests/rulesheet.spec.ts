@@ -16,7 +16,7 @@ import { VibeGuard } from '../src/guard.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { DEFAULT_TABLE } from '../src/policy.ts'
 import { BUILTIN_RULES, mergedRulesheetFull } from '../src/reflect.ts'
-import { createGate, createAnswerer } from '../src/gate.ts'
+import { createGate, createAnswerer } from '../src/gate/index.ts'
 
 const tmpFiles: string[] = []
 function tmpFile(): string {

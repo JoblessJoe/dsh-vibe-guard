@@ -23,7 +23,7 @@ const { ToolExecutionPipeline } = HAVE_PIPELINE
   : { ToolExecutionPipeline: null as unknown as new (ctx: unknown, source?: unknown) => any }
 const it = HAVE_PIPELINE ? test : ((name: string, fn: any) => test.skip(name, fn))
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, createAnswerer, createDenialRewriter, CHAT_TAG } from '../src/gate.ts'
+import { createGate, createAnswerer, createDenialRewriter, CHAT_TAG } from '../src/gate/index.ts'
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 

@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { classify, resolvePath, dumpsEnvironment, isSecretPath } from '../src/classifier.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { createGate, userNamedProject } from '../src/gate.ts'
+import { createGate, userNamedProject } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE, urlCarriesData } from '../src/policy.ts'
 import { Reflector, reviewPrompt, neutralizeUntrusted, FAILURE_COOLDOWN_MS, REVIEW_SYSTEM, type ReviewInput } from '../src/reflect.ts'
 import { redactText, redactValue, REDACTED } from '../src/redact.ts'
