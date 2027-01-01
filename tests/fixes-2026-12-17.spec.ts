@@ -10,7 +10,7 @@
  *
  * Run: node --import tsx --test tests/fixes-2026-12-17.spec.ts
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { classify, normalizeHost } from '../src/classifier/index.ts'
-import { Policy, DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE } from '../src/policy/index.ts'
 import { TrustLedger, PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'

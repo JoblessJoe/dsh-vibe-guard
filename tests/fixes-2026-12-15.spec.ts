@@ -4,8 +4,8 @@
  * Each test reproduces a finding from REVIEW-2026-12-15-plugin-review.md and
  * pins the fixed behaviour. Run: node --import tsx --test tests/fixes-2026-12-15.spec.ts
  */
-import { STRICT_TABLE } from '../src/policy.ts'
-import { isFetchOnly } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
+import { isFetchOnly } from '../src/policy/index.ts'
 import { classify, resolvePath } from '../src/classifier/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

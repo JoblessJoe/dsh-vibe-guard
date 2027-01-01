@@ -9,7 +9,7 @@
  * destructive (deleting) and network calls keep their gating, and an opaque
  * command's paths are not evidence.
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'

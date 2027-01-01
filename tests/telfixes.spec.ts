@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { STRICT_TABLE, Policy } from '../src/policy.ts'
+import { STRICT_TABLE, Policy } from '../src/policy/index.ts'
 import { classify, resolvePath } from '../src/classifier/index.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 import { TrustLedger } from '../src/ledger.ts'

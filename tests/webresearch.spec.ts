@@ -1,12 +1,12 @@
 /** "pls research on the web" in the user's latest message allows plain fetches for that turn only. */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { classify, resolvePath } from '../src/classifier/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createGate } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { isFetchOnly } from '../src/policy.ts'
+import { isFetchOnly } from '../src/policy/index.ts'
 
 const session = { id: 's1', header: { cwd: '/tmp/ws' } }
 const bash = (command: string) => ({ name: 'bash', callId: 'c' + Math.random(), arguments: { command }, agent: { session } })

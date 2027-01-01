@@ -5,7 +5,7 @@
  *
  * Run: node --import tsx --test tests/autoreview.spec.ts
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

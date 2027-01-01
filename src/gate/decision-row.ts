@@ -1,4 +1,4 @@
-import type { Mode, Resolution } from '../policy.ts'
+import type { Mode, Resolution } from '../policy/index.ts'
 import type { GateCall } from './gate-call.ts'
 
 /** The audit row for a gate decision; recorded ONCE per call, at the terminal point. */

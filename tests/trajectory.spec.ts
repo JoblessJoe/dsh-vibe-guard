@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { VibeGuard } from '../src/guard/index.ts'
 import { createGate, createDenialRewriter, CHAT_TAG } from '../src/gate/index.ts'
 import { buildRoutes } from '../src/routes/index.ts'

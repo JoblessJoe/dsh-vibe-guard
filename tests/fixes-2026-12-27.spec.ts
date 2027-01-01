@@ -20,7 +20,7 @@ import { Reflector, type ReviewInput } from '../src/reflect/index.ts'
 import { justifyToolCall } from '../src/gate/index.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { buildRoutes } from '../src/routes/index.ts'
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { CALL_MAP_CAP } from '../src/consts.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 

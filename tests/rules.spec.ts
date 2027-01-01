@@ -7,7 +7,7 @@
  * writes one. That is enforced by the classifier class (`rule-write` can never be
  * auto) plus the answerer being the only writer, not by prompt politeness.
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

@@ -1,5 +1,5 @@
 /** Reflect (soft blocks) + escalate (hard blocks). */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createGate, createAnswerer } from '../src/gate/index.ts'

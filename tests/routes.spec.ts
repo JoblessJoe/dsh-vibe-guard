@@ -8,7 +8,7 @@
  * assert the two invariants that must hold through the API: the deny tier cannot
  * be lifted by a tier change, and there is no route that adds a grant.
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

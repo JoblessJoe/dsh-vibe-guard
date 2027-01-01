@@ -8,7 +8,7 @@
  * resolved to. Fail-closed behaviour is asserted here: without an answerer the
  * pipeline denies, and the gate never answers on the pipeline's behalf.
  */
-import { STRICT_TABLE, OFF_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE, OFF_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

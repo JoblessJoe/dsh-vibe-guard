@@ -18,7 +18,7 @@
  *
  * Run: node --import tsx --test tests/voice.spec.ts
  */
-import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -258,7 +258,7 @@ test('deterministic blocks never say a user decision is pending or that a review
   // R2: the policy carries its own agent-facing wording (`agentReason`) — the
   // gate no longer regex-rewrites policy strings. Both wordings keep the same
   // meaning the old agentFacing() rewrites produced.
-  const { Policy } = await import('../src/policy.ts')
+  const { Policy } = await import('../src/policy/index.ts')
   const { VibeGuard } = await import('../src/guard/index.ts')
   const g = new VibeGuard(STRICT_TABLE)
   const base = { fingerprint: 'fp', scope: 's1', host: null, tool: 'bash', command: 'x' }

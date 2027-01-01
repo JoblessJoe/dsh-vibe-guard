@@ -1,4 +1,4 @@
-import type { Resolution } from '../policy.ts'
+import type { Resolution } from '../policy/index.ts'
 import type { DecisionRow } from './decision-row.ts'
 import type { GateCall } from './gate-call.ts'
 import type { GateDecision } from './gate-types.ts'

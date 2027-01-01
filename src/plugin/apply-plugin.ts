@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { ClassTable } from '../policy.ts'
-import { DEFAULT_TABLE } from '../policy.ts'
+import type { ClassTable } from '../policy/index.ts'
+import { DEFAULT_TABLE } from '../policy/index.ts'
 import { RULES_FILE } from '../paths.ts'
 import { RULESHEET_FILE } from '../rulesheet-store.ts'
 import { UserTextTracker } from '../user-text.ts'

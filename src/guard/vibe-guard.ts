@@ -6,7 +6,7 @@
  * @module dsh-vibe-guard/guard
  */
 
-import { Policy, DEFAULT_TABLE, type ClassTable } from '../policy.ts'
+import { Policy, DEFAULT_TABLE, type ClassTable } from '../policy/index.ts'
 import { TrustLedger } from '../ledger.ts'
 import { NetworkGate } from '../network.ts'
 import type { Reflector } from '../reflect/index.ts'

@@ -1,5 +1,5 @@
 import { capabilityFor } from '../capabilities.ts'
-import type { Mode, Resolution } from '../policy.ts'
+import type { Mode, Resolution } from '../policy/index.ts'
 import type { GateCall } from './gate-call.ts'
 import { CHAT_TAG, chatNote, inertLine } from './chat-notes.ts'
 import { ruleTargetPath } from './rule-target.ts'

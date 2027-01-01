@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { DEFAULT_TABLE } from '../src/policy.ts'
+import { DEFAULT_TABLE } from '../src/policy/index.ts'
 import { VibeGuard } from '../src/guard/index.ts'
 import { Reflector } from '../src/reflect/index.ts'
 import { Telemetry } from '../src/tools/telemetry.ts'

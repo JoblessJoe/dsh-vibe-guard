@@ -12,7 +12,7 @@
  * denied. The fake approval service mirrors the real one: it dispatches the
  * waterfall and fails closed to `unavailable` without a terminal answerer.
  */
-import { STRICT_TABLE } from '../src/policy.ts'
+import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'

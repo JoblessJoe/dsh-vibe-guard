@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 
 import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier/index.ts'
 import { capabilityFor } from '../src/capabilities.ts'
-import { Policy, DEFAULT_TABLE, STRICT_TABLE, isFetchOnly } from '../src/policy.ts'
+import { Policy, DEFAULT_TABLE, STRICT_TABLE, isFetchOnly } from '../src/policy/index.ts'
 import { Audit } from '../src/audit.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { NetworkGate } from '../src/network.ts'
