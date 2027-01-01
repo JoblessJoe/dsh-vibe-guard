@@ -10,6 +10,7 @@ import { VibeGuardSelect, type HostOption, type VibeGuardSelectInjected } from '
 import { VibeGuardTab, VibeGuardTitle } from './tab/index.ts'
 import { clearStores, refreshAllStores, refreshRecentlyTouchedStores } from './session-stores.ts'
 import { tabInjectFor } from './tab-injection.ts'
+import { registerUpdateNotice } from 'dsh-update-kit'
 
 const TAB_ID = 'dsh-vibe-guard'
 
@@ -18,6 +19,7 @@ const TAB_ID = 'dsh-vibe-guard'
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  ctx.effect(() => registerUpdateNotice(ctx, 'dsh-vibe-guard'), 'dsh-vibe-guard: update notice')
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.locale.register(NS, { en, de }), 'vibe-guard: locales')
   installStoreRefresh(ctx, t)

@@ -19,6 +19,7 @@ import { installAnswererObserver, installCapabilityDeclarations, installGuideSec
 import { installWebRoutes } from './web-routes.ts'
 import { registerAgentTools } from './agent-tools.ts'
 import { installTelemetry } from './telemetry-setup.ts'
+import { registerUpdateHost } from 'dsh-update-kit/host'
 
 export interface PluginOptions {
   table?: ClassTable
@@ -32,6 +33,7 @@ export interface PluginOptions {
 
 /** Wire the whole plugin into the host context. Order matters where a later step reads an earlier one's state. */
 export function apply(ctx: Context, config: PluginOptions = {}) {
+  ctx.effect(() => registerUpdateHost(ctx), 'dsh-vibe-guard: update restart route')
   routeLogsToHost(ctx)
   const rulesFile = config.rulesFile ?? RULES_FILE
   const rulesheetFile = config.rulesheetFile ?? RULESHEET_FILE

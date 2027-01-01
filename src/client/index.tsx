@@ -17,7 +17,7 @@
 export const name = 'dsh-vibe-guard-client'
 
 /** Services this client needs from the harness. */
-export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sessions', 'remote', 'remote.permissionPresets']
+export const inject = ['slots', 'locale', 'sidebarRightTabs', 'sessions', 'remote', 'remote:pluginManager', 'remote.permissionPresets']
 
 export { apply } from './apply-client.ts'
 export type { VibeGuardTabInjected } from './tab/index.ts'
