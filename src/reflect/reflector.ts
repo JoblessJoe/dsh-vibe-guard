@@ -59,7 +59,7 @@ export class Reflector {
      * Project-scoped rules (TODO 2026-12-26): the session's rules FILES (its
      * AGENTS.md, configured rulesheets — project-rules.ts), read at review
      * time so the reviewer sees the SAME rules the agent lives by. Wired in
-     * index.ts from `core.sessionRoot`; null when the feature is not
+     * plugin/auto-review-setup.ts from `core.sessionRoot`; null when the feature is not
      * configured. Read inside `justify`, so a rules-file edit reaches the next
      * review without a restart (the mtime cache makes it cheap).
      */
@@ -68,7 +68,7 @@ export class Reflector {
      * Live rulesheet resolver: when set, the rulesheet is re-merged from the
      * store AT REVIEW TIME instead of using the constructor snapshot, so a
      * rulesheet edit (Web UI or a confirmed vibe_guard_rulesheet call) reaches
-     * the next review without a restart. Wired in index.ts.
+     * the next review without a restart. Wired in plugin/auto-review-setup.ts.
      */
     public rulesheetResolver: (() => Rulesheet) | null = null,
   ) {

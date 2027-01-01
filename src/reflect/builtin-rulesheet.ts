@@ -60,7 +60,7 @@ export const BUILTIN_RULES: Rulesheet = {
 /**
  * Merge the user's configured rulesheet over the built-in ones. The built-ins
  * are ALWAYS present — config can add, never remove (BUG-60: the old inline
- * merge in index.ts dropped BUILTIN_RULES.deny/environment, so the reviewer
+ * merge in the plugin wiring dropped BUILTIN_RULES.deny/environment, so the reviewer
  * judged destructive calls blind to the user's standing refusals).
  */
 export function mergedRulesheet(rs: { allow?: string[]; deny?: string[]; environment?: string[] } = {}): Rulesheet {

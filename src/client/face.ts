@@ -1,7 +1,7 @@
 /**
  * Client face of the host `vibeGuard` service.
  *
- * The host half (src/index.ts, written separately) owns the ledger, the
+ * The host half (src/plugin/) owns the ledger, the
  * classifier and the two real knobs. The client never reimplements policy: it
  * reads the published view and asks the host to move the knobs.
  */
@@ -89,7 +89,7 @@ export interface VibeGuardView {
   mode: Tier
   /** Class table: class name -> outcome. */
   classes: Record<string, Tier>
-  /** Secrets prefixes plus confirmed deny-rule targets (guard.ts view()). */
+  /** Secrets prefixes plus confirmed deny-rule targets (guard/vibe-guard.ts view()). */
   denyList: string[]
   networkAllowlist: NetworkAllow[]
   grants: Grant[]

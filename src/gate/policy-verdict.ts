@@ -36,7 +36,7 @@ export function resolvePolicyForCall(c: GateCall): Resolution {
  * Guard off (ask tier): the host's own rules decide everything — EXCEPT the
  * three things that are never lifted: the secrets review, the rule-write
  * confirmation, and a user deny rule. A deny rule is permanent across tier
- * changes (policy.ts: "nothing, including a later allow rule or a tier
+ * changes (policy/policy.ts: "nothing, including a later allow rule or a tier
  * change, lifts it") — the old stand-down overwrote policy `deny` to `auto`
  * and silently allowed `rm -rf <denied-path>` at the ask tier (BUG-59).
  * (The gate used to stand down completely here, which also left

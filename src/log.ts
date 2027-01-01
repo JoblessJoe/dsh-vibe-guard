@@ -15,7 +15,7 @@ export type LogSink = (level: 'warn' | 'error', line: string) => void
 let sink: LogSink = (level, line) => { (level === 'error' ? console.error : console.warn)(line) }
 const seen = new Map<string, number>()
 
-/** Replace the output (index.ts wires the host logger; tests capture lines). */
+/** Replace the output (plugin/host-logging.ts wires the host logger; tests capture lines). */
 export function setLogSink(next: LogSink | null): void {
   sink = next ?? ((level, line) => { (level === 'error' ? console.error : console.warn)(line) })
 }

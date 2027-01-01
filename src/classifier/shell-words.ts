@@ -8,7 +8,7 @@ export function commandWords(part: string): string[] {
 }
 
 /** Shell-ish word split that respects single and double quotes. Exported: the
- *  fetch-only check in policy.ts needs the same quote-aware argv view. */
+ *  fetch-only check in policy/fetch-commands.ts needs the same quote-aware argv view. */
 export function words(part: string): string[] {
   const out: string[] = []
   const re = /"([^"]*)"|'([^']*)'|(\S+)/g

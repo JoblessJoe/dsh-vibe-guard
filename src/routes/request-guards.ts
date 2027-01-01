@@ -1,4 +1,4 @@
-/** Same marker as gate.ts CHAT_TAG (kept literal: gate.ts imports the guard, not the routes). */
+/** Same marker as gate/chat-notes.ts CHAT_TAG (kept literal: the gate imports the guard, not the routes). */
 export const CHAT_TAG_R = '[vibe-guard]'
 
 export const json = (body: unknown, status = 200): Response =>

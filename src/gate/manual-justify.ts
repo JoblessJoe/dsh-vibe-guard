@@ -20,7 +20,7 @@ export function justifyOutcome(guard: VibeGuard, scope: string, fp: string, verd
 }
 
 /**
- * The `vibe_guard_justify` tool body, extracted from index.ts apply() so tests can
+ * The `vibe_guard_justify` tool body, extracted from the plugin tool wiring so tests can
  * drive the real path (MED-4). Two fixes ride along: the scope fallback matches
  * the gate's ('session:anonymous' — 'current' was a key the gate never uses), and
  * the review goes through Reflector.justify WITHOUT a pre-reserved slot, so the

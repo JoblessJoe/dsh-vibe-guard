@@ -32,7 +32,7 @@ export interface ProjectRulesSection {
 
 /**
  * Config for `collectProjectRules`. All fields optional; the whole feature is
- * opt-in (index.ts only installs the resolver when `autoReview.projectRules`
+ * opt-in (plugin/auto-review-setup.ts only installs the resolver when `autoReview.projectRules`
  * is present in the deployment config).
  */
 export interface ProjectRulesConfig {

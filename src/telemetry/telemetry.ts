@@ -68,7 +68,7 @@ export class Telemetry {
   private written = 0
   private failed = 0
   private lastError: string | null = null
-  /** Called ONCE, at the first write failure (index.ts raises a chat notice + trajectory event). */
+  /** Called ONCE, at the first write failure (plugin/telemetry-setup.ts raises a chat notice + trajectory event). */
   onFailure: ((message: string) => void) | null = null
 
   constructor(dbPath?: string, retentionDays: number = DEFAULT_RETENTION_DAYS) {
@@ -202,7 +202,7 @@ export class Telemetry {
     }
   }
 
-  /** Close the database. Called on plugin unload (index.ts registers the
+  /** Close the database. Called on plugin unload (plugin/telemetry-setup.ts registers the
    *  disposer through ctx.effect) and by tests — an open node:sqlite handle
    *  keeps the process alive. */
   close(): void {

@@ -16,7 +16,7 @@
  *   scoped to the exact parsed command, not a glob.
  *
  * The plugin entry: src/plugin/ is the only part that touches the harness
- * runtime; the policy core (src/guard.ts) is plain classes so the decision path
+ * runtime; the policy core (src/guard/) is plain classes so the decision path
  * can be driven against the real tools pipeline in tests.
  *
  * @module dsh-vibe-guard

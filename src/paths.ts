@@ -2,7 +2,7 @@
  * The plugin's own file locations. One definition each (code review
  * 2026-12-26, JUST-NAMING-IT 9): the tier file, the rules store and the
  * telemetry DB all live under ~/.dsh/, and the three paths were spelled out
- * separately in index.ts / index.ts / telemetry.ts.
+ * separately in the plugin wiring and telemetry.
  *
  * @module dsh-vibe-guard/paths
  */
