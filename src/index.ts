@@ -561,7 +561,8 @@ export function apply(ctx: Context, config: { table?: ClassTable; rulesFile?: st
   //    emits `tools/change` — so declarations are recorded for tools this plugin
   //    registers at registration time, and rebuilt from the tool set on change.
   ctx.on('tools/change', () => {
-    for (const schema of ctx.tools.schemas()) {
+    // dsh >= 0.4 dropped tools.schemas(); getAll() carries the same `name`
+    for (const schema of ctx.tools.getAll?.() ?? ctx.tools.schemas?.() ?? []) {
       if (typeof schema?.name === 'string' && !core.capabilities.has(schema.name)) {
         core.capabilities.declare(schema.name, capabilitiesForTool(schema.name))
       }
