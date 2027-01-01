@@ -14,7 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { classify } from '../src/classifier.ts'
+import { classify } from '../src/classifier/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { Reflector, type ReviewInput } from '../src/reflect.ts'
 import { justifyToolCall } from '../src/gate/index.ts'

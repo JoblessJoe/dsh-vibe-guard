@@ -1,4 +1,4 @@
-import { classify, resolvePath } from '../classifier.ts'
+import { classify, resolvePath } from '../classifier/index.ts'
 import type { GateExec } from './gate-types.ts'
 
 /**

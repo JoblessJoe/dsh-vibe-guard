@@ -15,7 +15,7 @@ import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { RuleStore } from '../src/rules.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { classify, RULE_TOOL } from '../src/classifier.ts'
+import { classify, RULE_TOOL } from '../src/classifier/index.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'

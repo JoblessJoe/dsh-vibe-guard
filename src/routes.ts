@@ -13,7 +13,7 @@
 import type { VibeGuard } from './guard.ts'
 import type { Tier } from './tier.ts'
 import type { RulesheetFile } from './rulesheet-store.ts'
-import { classify, resolvePath } from './classifier.ts'
+import { classify, resolvePath } from './classifier/index.ts'
 import { redactText, redactValue } from './redact.ts'
 import { userNamedProject, USER_PROJECT_CLASSES } from './gate/index.ts'
 

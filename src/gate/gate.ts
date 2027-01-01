@@ -12,7 +12,7 @@
  * @module dsh-vibe-guard/gate
  */
 
-import { classify, resolvePath, RULE_TOOL, RULESHEET_TOOL } from '../classifier.ts'
+import { classify, resolvePath, RULE_TOOL, RULESHEET_TOOL } from '../classifier/index.ts'
 import { ESCALATE_TOOL, semKey } from '../reflect.ts'
 import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from '../guard.ts'
 import { projectKeyOf } from '../rules.ts'

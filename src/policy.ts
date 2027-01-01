@@ -8,7 +8,7 @@
  */
 
 import { SECRETS_HINT } from './strings.ts'
-import { normalizeHost, splitCommand, words, type EffectClass } from './classifier.ts'
+import { normalizeHost, splitCommand, words, type EffectClass } from './classifier/index.ts'
 import type { Provenance, TrustLedger } from './ledger.ts'
 import { capabilityFor, type Capability, type CapabilityRegistry } from './capabilities.ts'
 import { NetworkGate, suggestedAlternative } from './network.ts'

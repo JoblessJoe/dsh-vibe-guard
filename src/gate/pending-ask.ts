@@ -1,6 +1,6 @@
 import { capabilityFor } from '../capabilities.ts'
 import { CALL_MAP_CAP } from '../consts.ts'
-import { RULE_TOOL, RULESHEET_TOOL } from '../classifier.ts'
+import { RULE_TOOL, RULESHEET_TOOL } from '../classifier/index.ts'
 import type { RuleEffect, RuleScope } from '../rules.ts'
 import type { Resolution } from '../policy.ts'
 import type { DecisionRow } from './decision-row.ts'

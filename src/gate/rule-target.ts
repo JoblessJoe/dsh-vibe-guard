@@ -1,5 +1,5 @@
 import { resolve as pathResolve } from 'node:path'
-import { resolvePath } from '../classifier.ts'
+import { resolvePath } from '../classifier/index.ts'
 
 /** Resolve a rule target to an absolute path for the deny match. */
 export function ruleTargetPath(args: Record<string, unknown>, root: string): string | null {

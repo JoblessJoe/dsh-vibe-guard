@@ -6,7 +6,7 @@ import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 import { Reflector, parseVerdict, ESCALATE_TOOL } from '../src/reflect.ts'
-import { classify, resolvePath } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier/index.ts'
 
 const cwd = '/tmp/ws'
 const session = { id: 's1', header: { cwd } }

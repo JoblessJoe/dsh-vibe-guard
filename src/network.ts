@@ -9,7 +9,7 @@
  * @module dsh-vibe-guard/network
  */
 
-import { normalizeHost } from './classifier.ts'
+import { normalizeHost } from './classifier/index.ts'
 import { NETWORK_ALTERNATIVES } from './strings.ts'
 import { setCapped } from './consts.ts'
 

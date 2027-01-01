@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { classify, resolvePath } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, aliasTool } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'

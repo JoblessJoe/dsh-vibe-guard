@@ -1,5 +1,5 @@
 import type { VibeGuard } from '../guard.ts'
-import { classify, resolvePath } from '../classifier.ts'
+import { classify, resolvePath } from '../classifier/index.ts'
 
 /**
  * What the manual `vibe_guard_justify` tool tells the agent. In the auto tier an

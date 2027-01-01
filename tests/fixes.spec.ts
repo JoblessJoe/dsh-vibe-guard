@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier.ts'
+import { classify, isSecretPath, normalizeHost, resolvePath as realResolve, splitCommand } from '../src/classifier/index.ts'
 import { capabilityFor } from '../src/capabilities.ts'
 import { Policy, DEFAULT_TABLE, STRICT_TABLE, isFetchOnly } from '../src/policy.ts'
 import { Audit } from '../src/audit.ts'

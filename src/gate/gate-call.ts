@@ -1,4 +1,4 @@
-import type { classify } from '../classifier.ts'
+import type { classify } from '../classifier/index.ts'
 import type { VibeGuard } from '../guard.ts'
 import type { GateDecision, GateExec } from './gate-types.ts'
 

@@ -20,7 +20,7 @@ import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { RuleStore } from '../src/rules.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { classify, resolvePath } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier/index.ts'
 import { discoverMemoryRoots, isMemoryPath } from '../src/memory.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'

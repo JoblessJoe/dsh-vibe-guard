@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { classify, resolvePath, dumpsEnvironment, isSecretPath } from '../src/classifier.ts'
+import { classify, resolvePath, dumpsEnvironment, isSecretPath } from '../src/classifier/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, userNamedProject } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE, urlCarriesData } from '../src/policy.ts'

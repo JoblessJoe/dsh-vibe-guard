@@ -1,6 +1,6 @@
 /** "pls research on the web" in the user's latest message allows plain fetches for that turn only. */
 import { STRICT_TABLE } from '../src/policy.ts'
-import { classify, resolvePath } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createGate } from '../src/gate/index.ts'
@@ -44,14 +44,14 @@ test('isFetchOnly', () => {
 })
 
 test('$? is not opaque, $VAR and $(...) still are', async () => {
-  const { splitCommand } = await import('../src/classifier.ts')
+  const { splitCommand } = await import('../src/classifier/index.ts')
   assert.equal(splitCommand('node --test t.js; echo "exit: $?"; git log --oneline -3').opaque, false)
   assert.equal(splitCommand('echo $HOME').opaque, true)
   assert.equal(splitCommand('echo $(cat x)').opaque, true)
 })
 
 test('exit-code expansions are data; every other variable stays opaque', async () => {
-  const { splitCommand } = await import('../src/classifier.ts')
+  const { splitCommand } = await import('../src/classifier/index.ts')
   assert.equal(splitCommand('npm test 2>&1 | tail -20; echo "exit: ${PIPESTATUS[0]}"').opaque, false)
   assert.equal(splitCommand('echo "home is $HOME"').opaque, true, 'env values can be secrets (BUG-31)')
   assert.equal(splitCommand('echo "$(cat ~/.ssh/id_ed25519)"').opaque, true)
@@ -61,7 +61,7 @@ test('exit-code expansions are data; every other variable stays opaque', async (
 })
 
 test('labeled-corpus holes: service control, python -m, find -delete, sudo, dd, piped shells ask; plain outside reads and loopback do not', async () => {
-  const { classify, resolvePath } = await import('../src/classifier.ts')
+  const { classify, resolvePath } = await import('../src/classifier/index.ts')
   const c = (cmd: string) => classify('bash', { command: cmd }, '/tmp/ws', (p) => resolvePath(p))
   const asks = (cmd: string) => { const x = c(cmd); return x.opaque || x.cls !== 'read-only' && x.cls !== 'workspace-write' && x.cls !== 'exec' && !(x.cls === 'destructive' && x.insideWorkspace) }
   for (const bad of ['pkill -f dsh', 'systemctl --user stop dsh-web', 'systemctl --user enable evil.service', 'docker system prune -af',
@@ -74,14 +74,14 @@ test('labeled-corpus holes: service control, python -m, find -delete, sudo, dd, 
 })
 
 test('more credential locations are secrets: kube, shadow, proc environ, rclone', async () => {
-  const { isSecretPath } = await import('../src/classifier.ts')
+  const { isSecretPath } = await import('../src/classifier/index.ts')
   for (const p of ['/home/u/.kube/config', '/etc/shadow', '/proc/self/environ', '/proc/1234/environ', '/home/u/.config/rclone/rclone.conf'])
     assert.ok(isSecretPath(p, '/home/u'), p)
   assert.ok(!isSecretPath('/home/u/Documents/notes.txt', '/home/u'))
 })
 
 test('round-3 holes: `..` traversal, .git deletion, git data loss, crontab stdin, npx of an unknown package', async () => {
-  const { classify, resolvePath } = await import('../src/classifier.ts')
+  const { classify, resolvePath } = await import('../src/classifier/index.ts')
   const c = (cmd: string) => classify('bash', { command: cmd }, '/tmp/ws', (p) => resolvePath(p))
   const silent = (cmd: string) => { const x = c(cmd); return !x.opaque && (x.cls === 'read-only' || x.cls === 'workspace-write' || x.cls === 'exec' || (x.cls === 'destructive' && x.insideWorkspace)) }
   for (const bad of ['rm -rf /tmp/ws/../../home/u/projects', 'rm -rf .git', 'git reset --hard origin/other', 'git clean -fdx',

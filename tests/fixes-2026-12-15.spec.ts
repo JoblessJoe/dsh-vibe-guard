@@ -6,7 +6,7 @@
  */
 import { STRICT_TABLE } from '../src/policy.ts'
 import { isFetchOnly } from '../src/policy.ts'
-import { classify, resolvePath } from '../src/classifier.ts'
+import { classify, resolvePath } from '../src/classifier/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 

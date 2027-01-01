@@ -1,5 +1,5 @@
 import type { VibeGuard } from '../guard.ts'
-import type { classify } from '../classifier.ts'
+import type { classify } from '../classifier/index.ts'
 import { CALL_MAP_CAP } from '../consts.ts'
 
 /**

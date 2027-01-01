@@ -1,4 +1,4 @@
-import { classify, resolvePath } from '../classifier.ts'
+import { classify, resolvePath } from '../classifier/index.ts'
 import { capabilityFor } from '../capabilities.ts'
 import type { VibeGuard } from '../guard.ts'
 import type { GateDecision, GateExec } from './gate-types.ts'
