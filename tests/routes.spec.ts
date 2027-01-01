@@ -12,7 +12,7 @@ import { STRICT_TABLE } from '../src/policy.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { buildRoutes } from '../src/routes/index.ts'
 
 const routes = buildRoutes(new VibeGuard(STRICT_TABLE))

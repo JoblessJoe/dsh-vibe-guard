@@ -12,7 +12,7 @@ import { readdirSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { STRICT_TABLE, DEFAULT_TABLE } from '../src/policy.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { createGate, createDenialRewriter, decideAutoTier, chatNoteAppend, CHAT_TAG } from '../src/gate/index.ts'
 import { Trajectory } from '../src/trajectory.ts'
 import { guideText } from '../src/index.ts'
@@ -177,13 +177,14 @@ test('B6 every audit.record / recordAllowed / recordBlocked site reaches the tra
   // a `decisions.push` / second `audit` instance.
   const dir = join(import.meta.dirname, '..', 'src')
   const hits: string[] = []
-  for (const f of readdirSync(dir).filter((n) => n.endsWith('.ts'))) {
+  const GUARD_FILE = join('guard', 'vibe-guard.ts')
+  for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((n) => n.endsWith('.ts'))) {
     const text = readFileSync(join(dir, f), 'utf8')
-    if (/new Audit\(/.test(text) && f !== 'guard.ts') hits.push(`${f}: second Audit instance`)
+    if (/new Audit\(/.test(text) && f !== GUARD_FILE) hits.push(`${f}: second Audit instance`)
     if (/\.decisions\.push\(/.test(text) && f !== 'audit.ts') hits.push(`${f}: bypasses Audit`)
-    if (f !== 'guard.ts' && /audit\.sink\s*=/.test(text)) hits.push(`${f}: replaces the sink`)
+    if (f !== GUARD_FILE && /audit\.sink\s*=/.test(text)) hits.push(`${f}: replaces the sink`)
   }
   assert.deepEqual(hits, [])
-  const guardSrc = readFileSync(join(dir, 'guard.ts'), 'utf8')
+  const guardSrc = readFileSync(join(dir, GUARD_FILE), 'utf8')
   assert.match(guardSrc, /audit\.sink = [\s\S]{0,300}trajectory\?\.record\('decision'/, 'sink writes the trajectory')
 })

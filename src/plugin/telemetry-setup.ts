@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { Telemetry, type TelemetryConfig } from '../tools/telemetry.ts'
 
 /**

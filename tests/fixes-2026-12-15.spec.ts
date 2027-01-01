@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createGate } from '../src/gate/index.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { RuleStore } from '../src/rules.ts'
 // `mergedRulesheet` is pulled off the namespace by member access, NOT via a named
 // import or destructuring: in this environment that exact identifier comes back

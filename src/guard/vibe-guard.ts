@@ -1,68 +1,28 @@
 /**
  * The policy core. Plain classes, no cordis dependency — the plugin entry
- * (src/index.ts) is the only file that touches the harness runtime, so the
+ * (src/plugin/) is the only file that touches the harness runtime, so the
  * decision path can be driven against the real tools pipeline in tests.
  *
  * @module dsh-vibe-guard/guard
  */
 
-import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
-import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
-import { NetworkGate } from './network.ts'
-import type { Reflector } from './reflect/index.ts'
-import { CapabilityRegistry, type Capability } from './capabilities.ts'
-import { SECRET_PREFIXES, type ClassifiedCall } from './classifier/index.ts'
-import { isMemoryPath } from './memory.ts'
-import { Audit, type Decision } from './audit.ts'
-import { RuleStore, type Rule } from './rules.ts'
-import { RulesheetStore } from './rulesheet-store.ts'
-import type { UserTextTracker } from './user-text.ts'
-import type { Trajectory } from './trajectory.ts'
-import { CALL_MAP_CAP, setCapped } from './consts.ts'
-import { logWarn } from './log.ts'
-import { createHash } from 'node:crypto'
-
-/** One `ungated` record per (session, tool) per this long (R15). */
-const UNGATED_EVERY_MS = 10_000
-
-/** Tools whose arguments carry a command string. */
-export const COMMAND_TOOLS = new Set(['bash', 'pwsh', 'shell', 'terminal'])
-/** Tools whose arguments carry a target path. */
-export const PATH_TOOLS = new Set(['write', 'edit', 'read'])
-
-/**
- * The scope the status tool reads. The audit is keyed by the real Session id, so
- * defaulting to 'current' made the decision log read as empty for every call — the
- * tool can read its own execution context instead of hoping the agent passes its id.
- */
-export function statusScope(args: Record<string, unknown>, exec?: { agent?: { session?: { id?: string } } }): string {
-  return typeof args.session === 'string' ? args.session : (exec?.agent?.session?.id ?? 'current')
-}
-
-export interface VibeGuardView {
-  mode: 'auto' | 'ask' | 'deny'
-  classes: Record<string, 'auto' | 'ask' | 'deny'>
-  /** The secrets paths (classified `secrets`, routed to the reviewer), not the word "secrets". */
-  denyList: string[]
-  networkAllowlist: Array<{ domain: string; grantedAt: number; source: 'user' | 'approval' }>
-  grants: Array<{ fingerprint: string; scope: string; expiresAt: number | null; source: 'user' | 'approval' }>
-  capabilityGrants: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; grantedAt: number; expiresAt: number | null; source: 'user' | 'approval' }>
-  pending: Array<{ tool: string; capability: { kind: string; target: string | null }; scope: string; at: number }>
-  /** User rules: confirmed ones are authority, proposed ones are only a request. */
-  rules: Rule[]
-  /** The user's editable rulesheet sections (stored free-text lines). */
-  rulesheet: { allow: string[]; deny: string[]; environment: string[] }
-  ledger: Array<{ id: string; at: number; tool: string; command: string; fingerprint: string; outcome: Outcome; reason: string; provenance: string }>
-  decisions: Array<{ id: string; at: number; session: string; tool: string; command: string; fingerprint: string; cls: string; outcome: Outcome; reason: string; provenance: string }>
-  revoke(fingerprint: string): boolean
-}
-
-/** Default capability declaration per tool family. */
-export function capabilitiesForTool(toolName: string): Capability[] {
-  if (PATH_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'write', target: null }]
-  if (COMMAND_TOOLS.has(toolName)) return [{ kind: 'read', target: null }, { kind: 'exec', target: null }, { kind: 'net', target: null }]
-  return [{ kind: 'read', target: null }]
-}
+import { Policy, DEFAULT_TABLE, type ClassTable } from '../policy.ts'
+import { TrustLedger } from '../ledger.ts'
+import { NetworkGate } from '../network.ts'
+import type { Reflector } from '../reflect/index.ts'
+import { CapabilityRegistry, type Capability } from '../capabilities.ts'
+import { SECRET_PREFIXES, type ClassifiedCall } from '../classifier/index.ts'
+import { Audit } from '../audit.ts'
+import { RuleStore } from '../rules.ts'
+import { RulesheetStore } from '../rulesheet-store.ts'
+import type { UserTextTracker } from '../user-text.ts'
+import type { Trajectory } from '../trajectory.ts'
+import { logWarn } from '../log.ts'
+import type { VibeGuardView } from './vibe-guard-view.ts'
+import { NoticeBoard } from './notice-board.ts'
+import { UngatedObserver } from './ungated-observer.ts'
+import { isMemoryWrite } from './memory-write-check.ts'
+import { TierSelection } from './tier-selection.ts'
 
 export class VibeGuard {
   readonly ledger = new TrustLedger()
@@ -74,31 +34,32 @@ export class VibeGuard {
    * audit decision and lifecycle event is persisted to a local SQLite DB for
    * later analysis. Fail-safe: a broken sink never affects decisions.
    */
-  telemetry: import('./tools/telemetry.ts').Telemetry | null = null
+  telemetry: import('../tools/telemetry.ts').Telemetry | null = null
   /**
    * Trajectory sink (trajectory.ts): the same decisions and events written into
    * the dsh session log as ignorable plugin records. Null = off (tests, hosts
    * without the API). Never affects a decision.
    */
   trajectory: Trajectory | null = null
-  /**
-   * sessionId → one-line notices the agent AND user must see on the next tool
-   * result of that session (out-of-band changes: tier, rulesheet, grants, …).
-   * Drained by the post-execute rewriter. Capped per session and overall.
-   */
-  readonly notices = new Map<string, string[]>()
+  /** Out-of-band notices (tier, rulesheet, grants, …) for the agent and the user. */
+  private readonly board = new NoticeBoard()
+  private readonly ungated = new UngatedObserver()
+  private readonly tiers = new TierSelection()
   /**
    * callId → what the gate knows about the call that a decision row cannot carry on its own:
    * the harness tool it really was (`apply_patch` → `write`) and every path it touches (R13).
    * Merged into the row by the audit sink, so every site that records a decision gets it.
    */
   readonly callMeta = new Map<string, { aliasOf?: string; paths?: string[] }>()
-  /** `scope\0tool` → last "ungated" record time + calls skipped since (R15 rate limit). */
-  private readonly ungatedSeen = new Map<string, { at: number; suppressed: number }>()
   /** Sessions already told the guard is inert for them (once each). */
   readonly inertNoted = new Set<string>()
   /** Sessions already told their reviewer backstop tripped (once each). */
   readonly backstopNoted = new Set<string>()
+
+  /** sessionId → one-line notices waiting for the next tool result of that session. */
+  get notices(): Map<string, string[]> {
+    return this.board.notices
+  }
 
   /**
    * ONE emit for every lifecycle/state event: telemetry row + trajectory record.
@@ -108,43 +69,33 @@ export class VibeGuard {
   emit(kind: string, scope: string | null, detail: Record<string, unknown> = {}, notice?: string): void {
     try { this.telemetry?.event(kind, scope, detail) } catch (e) { logWarn('telemetry', `event "${kind}" failed`, e) }
     try {
-      if (scope === null || scope === '' || scope === 'current') {
-        // Session-less (UI rulesheet edit, startup, a tier pick before a session exists):
-        // no single session log owns it, so write it into the most recent sessions that
-        // are listening for global notices — otherwise it exists in telemetry only.
-        // Every other listening session gets it at its next user message (catchUpGlobalEvents, R24).
-        const id = ++this.globalEventSeq
-        this.globalEvents.push({ id, at: Date.now(), kind, detail })
-        if (this.globalEvents.length > 50) this.globalEvents.shift()
-        const targets = [...this.seenGlobal.keys()].slice(-20)
-        if (targets.length === 0) this.trajectory?.record('event', null, { kind, ...detail, global: true })
-        for (const t of targets) { this.trajectory?.record('event', t, { kind, ...detail, global: true }); this.eventSeen.set(t, id) }
-      } else this.trajectory?.record('event', scope, { kind, ...detail })
+      if (scope === null || scope === '' || scope === 'current') this.recordGlobalEvent(kind, detail)
+      else this.trajectory?.record('event', scope, { kind, ...detail })
     } catch (e) { logWarn('trajectory', `event "${kind}" failed`, e) }
     if (notice !== undefined && scope !== null && scope !== '' && scope !== 'current') this.notify(scope, notice)
   }
 
+  /**
+   * Session-less (UI rulesheet edit, startup, a tier pick before a session exists):
+   * no single session log owns it, so write it into the most recent sessions that
+   * are listening for global notices — otherwise it exists in telemetry only.
+   * Every other listening session gets it at its next user message (catchUpGlobalEvents, R24).
+   */
+  private recordGlobalEvent(kind: string, detail: Record<string, unknown>): void {
+    const { id, targets } = this.board.queueGlobalEvent(kind, detail)
+    if (targets.length === 0) this.trajectory?.record('event', null, { kind, ...detail, global: true })
+    for (const t of targets) { this.trajectory?.record('event', t, { kind, ...detail, global: true }); this.board.markEventSeen(t, id) }
+  }
+
   /** Queue one visible line for a session's next tool result. */
   notify(scope: string, text: string): void {
-    const list = this.notices.get(scope) ?? []
-    if (list.length >= 20) list.shift()
-    list.push(text)
-    if (!this.notices.has(scope) && this.notices.size >= CALL_MAP_CAP) {
-      const oldest = this.notices.keys().next()
-      if (!oldest.done) this.notices.delete(oldest.value)
-    }
-    this.notices.set(scope, list)
+    this.board.notify(scope, text)
   }
 
   /** Notices queued for a session (own + global it has not seen) that no tool result has carried yet. */
   pendingNoticeCount(scope: string): number {
-    const seen = this.seenGlobal.get(scope)
-    const fresh = seen === undefined ? 0 : this.globalNotices.filter((n) => n.id > seen).length
-    return (this.notices.get(scope)?.length ?? 0) + fresh
+    return this.board.pendingNoticeCount(scope)
   }
-
-  /** Last undelivered set recorded per session, so an unchanged queue is logged once. */
-  private flushedKey = new Map<string, string>()
 
   /**
    * A new user message arrived while notices are still waiting (the previous turn
@@ -153,24 +104,11 @@ export class VibeGuard {
    * tool result still carries them.
    */
   flushPendingNotices(scope: string): void {
-    const seen = this.seenGlobal.get(scope)
-    const texts = [...(this.notices.get(scope) ?? []), ...(seen === undefined ? [] : this.globalNotices.filter((n) => n.id > seen).map((n) => n.text))]
-    if (texts.length === 0) return
-    const key = texts.join('\n')
-    if (this.flushedKey.get(scope) === key) return
-    if (this.flushedKey.size >= CALL_MAP_CAP) {
-      const oldest = this.flushedKey.keys().next()
-      if (!oldest.done) this.flushedKey.delete(oldest.value)
-    }
-    this.flushedKey.set(scope, key)
+    const texts = this.board.undeliveredTextsIfNew(scope)
+    if (texts === null) return
     try { this.telemetry?.event('notices-undelivered', scope, { count: texts.length, notices: texts }) } catch (e) { logWarn('telemetry', 'notices-undelivered failed', e) }
     try { this.trajectory?.record('event', scope, { kind: 'notices-undelivered', count: texts.length, notices: texts }) } catch (e) { logWarn('trajectory', 'notices-undelivered failed', e) }
   }
-
-  /** Recent session-less events + which of them each session's log already holds (R24). */
-  private globalEvents: Array<{ id: number; at: number; kind: string; detail: Record<string, unknown> }> = []
-  private globalEventSeq = 0
-  private eventSeen = new Map<string, number>()
 
   /**
    * Write the session-less events this session's log missed (it was not among the 20 most
@@ -178,82 +116,38 @@ export class VibeGuard {
    * events from after it started listening.
    */
   catchUpGlobalEvents(scope: string): void {
-    const seen = this.eventSeen.get(scope)
-    if (seen === undefined) return
-    let last = seen
-    for (const e of this.globalEvents) {
-      if (e.id <= seen) continue
+    for (const e of this.board.takeMissedGlobalEvents(scope)) {
       try { this.trajectory?.record('event', scope, { kind: e.kind, ...e.detail, global: true, late: true, eventAt: e.at }) } catch (err) { logWarn('trajectory', `late event "${e.kind}" failed`, err) }
-      last = e.id
     }
-    this.eventSeen.set(scope, last)
   }
 
   /**
    * An ungated tool call (web_fetch, mcp__*, send_message, …): the guard does not decide these, but
-   * the user must still be able to see that they ran (R15). One cheap `ungated` event per
-   * (session, tool) per ~10 s — tool, args hash + size, a short summary — and the calls skipped in between are counted
-   * in the next record. Events, not decision rows: they must not crowd the decision log.
+   * the user must still be able to see that they ran (R15). Rate-limited by UngatedObserver.
+   * Events, not decision rows: they must not crowd the decision log.
    */
   observeUngated(scope: string, tool: string, args: unknown, now = Date.now()): void {
     try {
-      const key = `${scope}\0${tool}`
-      const prev = this.ungatedSeen.get(key)
-      if (prev !== undefined && now - prev.at < UNGATED_EVERY_MS) { prev.suppressed++; return }
-      if (this.ungatedSeen.size >= CALL_MAP_CAP) {
-        const oldest = this.ungatedSeen.keys().next()
-        if (!oldest.done) this.ungatedSeen.delete(oldest.value)
-      }
-      this.ungatedSeen.set(key, { at: now, suppressed: 0 })
-      let json = ''
-      try { json = JSON.stringify(args ?? null) ?? '' } catch { json = String(args) }
-      const a = (args ?? {}) as Record<string, unknown>
-      const pick = [a.url, a.query, a.command, a.path, a.name, a.text, a.prompt].find((v) => typeof v === 'string' && v !== '')
-      this.emit('ungated', scope, {
-        tool, argsHash: createHash('sha256').update(json.length > 1_000_000 ? json.slice(0, 1_000_000) : json).digest('hex').slice(0, 12),
-        argsSize: json.length, summary: typeof pick === 'string' ? pick.slice(0, 200) : '',
-        ...(prev !== undefined && prev.suppressed > 0 ? { suppressed: prev.suppressed } : {}),
-      })
+      const record = this.ungated.observe(scope, tool, args, now)
+      if (record !== null) this.emit('ungated', scope, { ...record })
     } catch (e) { logWarn('guard', 'ungated observe failed', e) }
   }
 
-  /** Notices every session must see once (rulesheet edit, default-tier change, …). */
-  private globalNotices: Array<{ id: number; text: string }> = []
-  private globalSeq = 0
-  private seenGlobal = new Map<string, number>()
-
   /** Queue one line for EVERY session, shown on each session's next tool result. */
   notifyAll(text: string): void {
-    this.globalNotices.push({ id: ++this.globalSeq, text })
-    if (this.globalNotices.length > 50) this.globalNotices.shift()
+    this.board.notifyAll(text)
   }
 
   /** A session starts listening for global notices from now on (called on its first user message). */
   touchSession(scope: string): void {
-    if (this.seenGlobal.has(scope)) return
-    if (this.seenGlobal.size >= CALL_MAP_CAP) {
-      const oldest = this.seenGlobal.keys().next()
-      if (!oldest.done) { this.seenGlobal.delete(oldest.value); this.eventSeen.delete(oldest.value) }
-    }
-    this.seenGlobal.set(scope, this.globalSeq)
-    this.eventSeen.set(scope, this.globalEventSeq)
+    this.board.touchSession(scope)
   }
 
   /** Drain this session's queue plus the global notices it has not seen (consumed once). */
   takeNotices(scope: string | undefined): string[] {
-    if (scope === undefined) return []
-    const own = this.notices.get(scope) ?? []
-    this.notices.delete(scope)
-    const seen = this.seenGlobal.get(scope) ?? this.globalSeq
-    const fresh = this.globalNotices.filter((n) => n.id > seen).map((n) => n.text)
-    if (this.seenGlobal.has(scope) || fresh.length > 0) this.seenGlobal.set(scope, this.globalSeq)
-    return [...own, ...fresh]
+    return this.board.takeNotices(scope)
   }
-  /**
-   * Token usage of the LAST reviewer call — REMOVED as shared state (it raced
-   * between concurrent reviews). Usage now travels through the reviewer's
-   * onUsage callback (see reflect.ts / gate.ts); the field is gone on purpose.
-   */
+
   /** User rules. Only a confirmed call writes one; the store is the only writer. */
   readonly rules: RuleStore
   /**
@@ -272,7 +166,7 @@ export class VibeGuard {
    * BUG-35: a blocked memory write silently loses knowledge.
    */
   memoryRoots: string[] = []
-  /** Re-run memory-root discovery (wired by index.ts). Called on a miss, rate-limited. */
+  /** Re-run memory-root discovery (wired by plugin/memory-roots.ts). Called on a miss, rate-limited. */
   rescanMemoryRoots?: () => string[]
   private lastMemoryRescan = 0
   /** Reflect + escalate. Null = off (soft blocks go straight to the user). */
@@ -360,6 +254,7 @@ export class VibeGuard {
     }
   }
 
+
   /** Revoke a grant, a capability grant, or a rule. A rule is revoked by its id. */
   revoke(fingerprint: string): boolean {
     return this.ledger.revoke(fingerprint) || this.capabilities.revoke(fingerprint) || this.rules.revoke(fingerprint)
@@ -370,32 +265,9 @@ export class VibeGuard {
     return this.rules.revoke(id)
   }
 
-  /**
-   * True when this call is a memory write: it touches the agent's own memory
-   * without carrying anything stricter through it. Memory writes are never
-   * blocked (BUG-35): not by the class table, not by a user deny rule, not by
-   * the secrets filename heuristic — a memory file named `token.md` is a note,
-   * not a credential store.
-   *
-   * The test is "ANY resolved path lives under a memory root", not "every": a
-   * compound command like `echo x >> memory/y.md` carries stray operand paths
-   * (the word `x` resolves to a non-memory path) that are not real targets, and
-   * an every-paths test would reject legitimate memory writes over them (review
-   * B7). The stricter classes are excluded below, so what cannot be smuggled
-   * through: network (memory flowing OUT is exfiltration), destructive
-   * (deleting memory is a different act), exec (runs unseen code), rule-write.
-   * A `secrets` class passes only when EVERY path is memory — then it is the
-   * filename heuristic firing on a note; a real secret path
-   * (`cat ~/.ssh/id_rsa | tee memory/x.md`) keeps the tier.
-   */
+  /** True when this call is a memory write; see memory-write-check.ts. */
   isMemoryWrite(call: ClassifiedCall, root?: string): boolean {
-    if (this.memoryRoots.length === 0 || call.opaque || call.paths.length === 0) return false
-    if (!['read-only', 'workspace-write', 'outside-workspace', 'secrets'].includes(call.cls)) return false
-    if (call.cls === 'secrets') return call.paths.every((p) => isMemoryPath(p, this.memoryRoots))
-    // R8: a memory path only lifts the call when every OTHER path is a stray operand
-    // word (resolves inside the workspace). `cp /tmp/x ~/.bashrc memory/` keeps its tier.
-    if (!call.paths.some((p) => isMemoryPath(p, this.memoryRoots))) return false
-    return call.paths.every((p) => isMemoryPath(p, this.memoryRoots) || (root !== undefined && (p === root || p.startsWith(`${root}/`))))
+    return isMemoryWrite(call, this.memoryRoots, root)
   }
 
   /**
@@ -440,39 +312,13 @@ export class VibeGuard {
     }
   }
 
-  /**
-   * The tier the user selected, PER SESSION. The class table is global policy,
-   * but the tier is a user pick: switching it in session A must not silently
-   * change what session B enforces while B keeps the old host knobs. A session
-   * with no entry falls back to the default (the last tier applied without a
-   * session id — what a restart restores).
-   */
-  private tiers = new Map<string, 'auto' | 'ask'>()
-  private defaultTier: 'auto' | 'ask' = 'auto' // `ask` = Vibe Guard off
-
-  /**
-   * Apply a tier. Without a session id it becomes the DEFAULT for sessions
-   * without their own entry (and clears per-session overrides — the restart
-   * path); with one, it moves only that session. Secrets stay reviewable (ask)
-   * and rule-write stays a confirmed call at every tier.
-   *
-   * BUG-80: `'current'` is the routes' "no session id" sentinel (a session the
-   * picker has not named yet), NOT a session key. Passing it through used to
-   * store a dead per-session entry under the literal key `'current'` while the
-   * default tier stayed put — the picker showed one tier, the gate enforced
-   * another. It now takes the default path, exactly like `undefined`.
-   */
+  /** Apply a tier for one session, or as the default; see TierSelection.apply. */
   applyTier(tier: 'auto' | 'ask', sessionId?: string): VibeGuardView {
-    if (sessionId === undefined || sessionId === 'current') {
-      this.tiers.clear()
-      this.defaultTier = tier
-    } else {
-      setCapped(this.tiers, sessionId, tier)
-    }
+    this.tiers.apply(tier, sessionId)
     return this.view(sessionId ?? 'current')
   }
 
   currentTier(sessionId?: string): 'auto' | 'ask' {
-    return sessionId === undefined ? this.defaultTier : (this.tiers.get(sessionId) ?? this.defaultTier)
+    return this.tiers.current(sessionId)
   }
 }

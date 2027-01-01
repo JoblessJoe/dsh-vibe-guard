@@ -10,7 +10,7 @@
  * @module dsh-vibe-guard/routes
  */
 
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import type { Tier } from '../tier.ts'
 import type { Route, RouteControl } from './route-types.ts'
 import { stateRoute } from './state-route.ts'

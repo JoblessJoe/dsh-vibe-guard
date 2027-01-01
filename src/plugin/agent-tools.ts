@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { capabilitiesForTool, statusScope, type VibeGuard } from '../guard.ts'
+import { capabilitiesForTool, statusScope, type VibeGuard } from '../guard/index.ts'
 import { justifyToolCall } from '../gate/index.ts'
 import { TOOL_DEFINITIONS } from '../tools.ts'
 import type { Trajectory } from '../trajectory.ts'

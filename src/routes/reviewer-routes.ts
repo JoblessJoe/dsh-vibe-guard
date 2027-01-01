@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import type { Route } from './route-types.ts'
 import { CHAT_TAG_R, crossSite, foreignOrigin, json, sessionKeyOk } from './request-guards.ts'
 

@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { REVIEW_SYSTEM, parseVerdictDetail, resolveReviewRoute, reviewPrompt, type ReviewInput, type ReviewRoute } from '../reflect/index.ts'
 import type { AutoReviewConfig } from './auto-review-config.ts'
 

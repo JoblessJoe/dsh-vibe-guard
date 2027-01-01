@@ -13,7 +13,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createGate, createAnswerer } from '../src/gate/index.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from '../src/ledger.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'

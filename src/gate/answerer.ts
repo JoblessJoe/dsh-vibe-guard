@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { PRIOR_APPROVALS_TO_AUTO } from '../ledger.ts'
 import { CHAT_TAG } from './chat-notes.ts'
 import { decideAutoTier } from './auto-tier.ts'

@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { CHAT_TAG } from './chat-notes.ts'
 import type { GateExec } from './gate-types.ts'
 

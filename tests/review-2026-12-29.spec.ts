@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { classify, resolvePath, dumpsEnvironment, isSecretPath } from '../src/classifier/index.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { createGate, userNamedProject } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE, urlCarriesData } from '../src/policy.ts'
 import { Reflector, reviewPrompt, neutralizeUntrusted, FAILURE_COOLDOWN_MS, REVIEW_SYSTEM, type ReviewInput } from '../src/reflect/index.ts'

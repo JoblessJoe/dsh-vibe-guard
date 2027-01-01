@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { createAnswerer, createDenialRewriter, createGate } from '../gate/index.ts'
-import { capabilitiesForTool } from '../guard.ts'
+import { capabilitiesForTool } from '../guard/index.ts'
 import { guideText } from './agent-guide.ts'
 
 /** The vibe-check stage and the voice rewriter on the tools pipeline. */

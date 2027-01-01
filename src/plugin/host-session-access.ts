@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { logWarn } from '../log.ts'
 
 /** Teach the guard how to read session facts (sandbox mode, lineage, workspace root) from the host. */

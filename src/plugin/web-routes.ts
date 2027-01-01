@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import type { Tier } from '../tier.ts'
 import { buildRoutes } from '../routes/index.ts'
 import { CALL_MAP_CAP } from '../consts.ts'

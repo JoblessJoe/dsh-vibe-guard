@@ -4,7 +4,7 @@ import { classify, resolvePath } from '../src/classifier/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createGate } from '../src/gate/index.ts'
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 import { isFetchOnly } from '../src/policy.ts'
 

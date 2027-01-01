@@ -14,7 +14,7 @@
 
 import { classify, resolvePath, RULE_TOOL, RULESHEET_TOOL } from '../classifier/index.ts'
 import { ESCALATE_TOOL, semKey } from '../reflect/index.ts'
-import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from '../guard.ts'
+import { COMMAND_TOOLS, PATH_TOOLS, type VibeGuard } from '../guard/index.ts'
 import { projectKeyOf } from '../rules.ts'
 import { setCapped } from '../consts.ts'
 import type { GateCall } from './gate-call.ts'

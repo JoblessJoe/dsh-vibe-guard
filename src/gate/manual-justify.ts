@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { classify, resolvePath } from '../classifier/index.ts'
 
 /**

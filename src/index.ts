@@ -22,7 +22,7 @@
  * @module dsh-vibe-guard
  */
 
-import type { VibeGuardView } from './guard.ts'
+import type { VibeGuardView } from './guard/index.ts'
 import type { Decision, Outcome, Provenance } from './audit.ts'
 import type { Tier } from './tier.ts'
 import type { EffectClass } from './classifier/index.ts'
@@ -35,4 +35,4 @@ export { VibeGuardService } from './plugin/vibe-guard-service.ts'
 export type { EffectClass, Decision, Provenance, Outcome, Tier, VibeGuardView, AutoReviewConfig }
 export { createGate, createAnswerer, createDenialRewriter } from './gate/index.ts'
 export { resolvePath } from './classifier/index.ts'
-export { VibeGuard } from './guard.ts'
+export { VibeGuard } from './guard/index.ts'

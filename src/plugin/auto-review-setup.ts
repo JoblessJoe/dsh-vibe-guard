@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { Reflector, mergedRulesheet, mergedRulesheetFull } from '../reflect/index.ts'
 import { collectProjectRules } from '../project-rules.ts'
 import { setCapped } from '../consts.ts'

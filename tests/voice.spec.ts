@@ -23,7 +23,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { createGate, createAnswerer, createDenialRewriter, decideAutoTier } from '../src/gate/index.ts'
 import { Reflector, type ReviewInput, type Verdict } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
@@ -259,7 +259,7 @@ test('deterministic blocks never say a user decision is pending or that a review
   // gate no longer regex-rewrites policy strings. Both wordings keep the same
   // meaning the old agentFacing() rewrites produced.
   const { Policy } = await import('../src/policy.ts')
-  const { VibeGuard } = await import('../src/guard.ts')
+  const { VibeGuard } = await import('../src/guard/index.ts')
   const g = new VibeGuard(STRICT_TABLE)
   const base = { fingerprint: 'fp', scope: 's1', host: null, tool: 'bash', command: 'x' }
   const r = g.policy.resolve({ ...base, cls: 'destructive' })

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { resolvePath } from '../classifier/index.ts'
 import { discoverMemoryRoots } from '../memory.ts'
 import { logWarn } from '../log.ts'

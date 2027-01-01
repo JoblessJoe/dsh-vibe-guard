@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { VibeGuard } from '../src/guard.ts'
+import { VibeGuard } from '../src/guard/index.ts'
 import { createGate, userNamedProject, CHAT_TAG } from '../src/gate/index.ts'
 import { DEFAULT_TABLE, STRICT_TABLE } from '../src/policy.ts'
 import { RuleStore } from '../src/rules.ts'

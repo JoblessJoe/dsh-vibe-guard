@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import type { Route } from './route-types.ts'
 import { classify, resolvePath } from '../classifier/index.ts'
 import { userNamedProject, USER_PROJECT_CLASSES } from '../gate/index.ts'

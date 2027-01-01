@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { TIER_FILE } from '../paths.ts'
 import { logWarn } from '../log.ts'
 

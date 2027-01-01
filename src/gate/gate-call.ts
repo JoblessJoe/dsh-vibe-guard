@@ -1,5 +1,5 @@
 import type { classify } from '../classifier/index.ts'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import type { GateDecision, GateExec } from './gate-types.ts'
 
 /** Everything the gate steps need to know about the one call being decided. */

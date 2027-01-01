@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { Trajectory, loadAppendRecord } from '../trajectory.ts'
 import { warnHost } from './host-logging.ts'
 

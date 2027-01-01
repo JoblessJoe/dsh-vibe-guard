@@ -1,4 +1,4 @@
-import type { VibeGuard } from '../guard.ts'
+import type { VibeGuard } from '../guard/index.ts'
 import { semKey } from '../reflect/index.ts'
 import { CALL_MAP_CAP } from '../consts.ts'
 import { BENIGN, NEVER_REVIEWABLE, PM_READONLY } from './call-classes.ts'
