@@ -15,9 +15,9 @@ import { GRANT_TTL_MS as LEDGER_TTL } from '../src/ledger.ts'
 import { CAPABILITY_TTL_MS } from '../src/capabilities.ts'
 import { TIER_FILE, RULES_FILE, TELEMETRY_DB } from '../src/paths.ts'
 
-/** All source of the gate module (it is split across files under src/gate). */
-function readGateSources(): string {
-  const dir = new URL('../src/gate/', import.meta.url)
+/** All source of a module that is split across files under src/<name>/. */
+function readModuleSources(name: string): string {
+  const dir = new URL(`../src/${name}/`, import.meta.url)
   return readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
 }
 
@@ -29,7 +29,7 @@ test('the grant TTL is ONE definition, shared by ledger and capabilities', () =>
 
 test('the map cap is exactly CALL_MAP_CAP and the check is >= (steady state = CAP, not CAP+1)', () => {
   assert.equal(CALL_MAP_CAP, 500)
-  const src = readGateSources()
+  const src = readModuleSources('gate')
   // Every capped-map insert checks `size >= CALL_MAP_CAP` BEFORE the set; the
   // old `> 500` / `> CHAT_NOTE_CAP` left each map at CAP+1 (LOW-11).
   const checks = [...src.matchAll(/\.size (>|>=) (?:CALL_MAP_CAP|500|CHAT_NOTE_CAP)/g)]
@@ -65,7 +65,7 @@ test('the negation word list is one shared source, compiled on both sides', () =
   // The gate's userNamed and the tracker's researchRequested both build their
   // negation check from NEGATION_SOURCE — the drift-prone part (the word list)
   // has exactly one definition. The WINDOWS stay module-local on purpose.
-  const gateSrc = readGateSources()
+  const gateSrc = readModuleSources('gate')
   const trackerSrc = readFileSync(new URL('../src/user-text.ts', import.meta.url), 'utf8')
   assert.match(gateSrc, /new RegExp\(NEGATION_SOURCE/, 'gate.ts compiles the shared source')
   assert.match(trackerSrc, /new RegExp\(`\$\{NEGATION_SOURCE\}/, 'user-text.ts compiles the shared source')
@@ -81,8 +81,8 @@ test('the own-store phrase is one definition (issue 3 regression guard)', () => 
   assert.equal(OWN_STORE, "the agent's own store (memory, telemetry, audit logs)")
   // telfixes.spec asserts the rulesheet references it three times; this pins
   // the constant itself so the phrase cannot be re-inlined anywhere.
-  const src = readFileSync(new URL('../src/reflect.ts', import.meta.url), 'utf8')
-  assert.equal(/const OWN_STORE = /.test(src), false, 'OWN_STORE is not redefined in reflect.ts')
+  const src = readFileSync(new URL('../src/reflect/index.ts', import.meta.url), 'utf8')
+  assert.equal(/const OWN_STORE = /.test(src), false, 'OWN_STORE is not redefined in reflect/index.ts')
 })
 
 test('plugin file paths live in one module', () => {

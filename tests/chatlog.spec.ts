@@ -24,7 +24,7 @@ const { ToolExecutionPipeline } = HAVE_PIPELINE
 const it = HAVE_PIPELINE ? test : ((name: string, fn: any) => test.skip(name, fn))
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer, createDenialRewriter, CHAT_TAG } from '../src/gate/index.ts'
-import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
+import { Reflector, type ReviewInput, type Verdict } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'

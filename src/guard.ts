@@ -9,7 +9,7 @@
 import { Policy, DEFAULT_TABLE, type ClassTable } from './policy.ts'
 import { TrustLedger, type Outcome, type Provenance } from './ledger.ts'
 import { NetworkGate } from './network.ts'
-import type { Reflector } from './reflect.ts'
+import type { Reflector } from './reflect/index.ts'
 import { CapabilityRegistry, type Capability } from './capabilities.ts'
 import { SECRET_PREFIXES, type ClassifiedCall } from './classifier/index.ts'
 import { isMemoryPath } from './memory.ts'

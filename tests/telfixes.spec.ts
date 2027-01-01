@@ -21,9 +21,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import * as reflect from '../src/reflect.ts'
+import * as reflect from '../src/reflect/index.ts'
 const { Reflector } = reflect
-import type { ReviewInput } from '../src/reflect.ts'
+import type { ReviewInput } from '../src/reflect/index.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'
 const session = { id: 's1', header: { cwd: WORKSPACE } }

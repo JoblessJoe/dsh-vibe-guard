@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { collectProjectRules, applyBudget, PROJECT_RULES_DEFAULT_MAX_CHARS } from '../src/project-rules.ts'
-import { BUILTIN_RULES, mergedRulesheet, reviewPrompt, Reflector, type ReviewInput } from '../src/reflect.ts'
+import { BUILTIN_RULES, mergedRulesheet, reviewPrompt, Reflector, type ReviewInput } from '../src/reflect/index.ts'
 
 let dir: string
 test.before(() => { dir = mkdtempSync(join(tmpdir(), 'vibe-pr-')) })

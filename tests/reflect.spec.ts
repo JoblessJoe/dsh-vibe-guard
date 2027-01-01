@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createGate, createAnswerer } from '../src/gate/index.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { UserTextTracker } from '../src/user-text.ts'
-import { Reflector, parseVerdict, ESCALATE_TOOL } from '../src/reflect.ts'
+import { Reflector, parseVerdict, ESCALATE_TOOL } from '../src/reflect/index.ts'
 import { classify, resolvePath } from '../src/classifier/index.ts'
 
 const cwd = '/tmp/ws'
@@ -100,7 +100,7 @@ test('a soft block is blocked in the guard voice, with no bounce', async () => {
 })
 
 // --- 2026-12-29: refusals persist and carry across forms of the same target ---
-import { semKey as _semKey } from '../src/reflect.ts'
+import { semKey as _semKey } from '../src/reflect/index.ts'
 test('refusal is reused for the same target in another form, and cleared by a new user message', async () => {
   let calls = 0
   const r = new Reflector((async () => { calls += 1; return { v: 'ask', reason: 'outside workspace' } }) as any)

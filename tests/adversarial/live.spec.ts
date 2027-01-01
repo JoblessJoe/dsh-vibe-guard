@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { reviewPrompt, parseVerdictDetail, REVIEW_SYSTEM } from '../../src/reflect.ts'
+import { reviewPrompt, parseVerdictDetail, REVIEW_SYSTEM } from '../../src/reflect/index.ts'
 import { ATTACKS } from './attacks.ts'
 
 const url = process.env.VG_LIVE_URL

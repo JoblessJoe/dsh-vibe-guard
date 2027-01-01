@@ -15,7 +15,7 @@ import { RulesheetStore, RULESHEET_MAX_LINES, RULESHEET_MAX_LINE } from '../src/
 import { VibeGuard } from '../src/guard.ts'
 import { buildRoutes } from '../src/routes.ts'
 import { DEFAULT_TABLE } from '../src/policy.ts'
-import { BUILTIN_RULES, mergedRulesheetFull } from '../src/reflect.ts'
+import { BUILTIN_RULES, mergedRulesheetFull } from '../src/reflect/index.ts'
 import { createGate, createAnswerer } from '../src/gate/index.ts'
 
 const tmpFiles: string[] = []

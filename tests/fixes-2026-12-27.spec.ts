@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 
 import { classify } from '../src/classifier/index.ts'
 import { VibeGuard } from '../src/guard.ts'
-import { Reflector, type ReviewInput } from '../src/reflect.ts'
+import { Reflector, type ReviewInput } from '../src/reflect/index.ts'
 import { justifyToolCall } from '../src/gate/index.ts'
 import { TrustLedger } from '../src/ledger.ts'
 import { buildRoutes } from '../src/routes.ts'

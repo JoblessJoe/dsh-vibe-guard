@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate/index.ts'
-import { Reflector, resolveReviewRoute, type ReviewInput, type Verdict } from '../src/reflect.ts'
+import { Reflector, resolveReviewRoute, type ReviewInput, type Verdict } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'
@@ -182,7 +182,7 @@ test('the rulesheet reaches the reviewer prompt: allow, deny and environment rul
   const h = harness(async () => 'ask')
   // The rulesheet is merged in index.ts; here the Reflector is stubbed, so drive
   // reviewPrompt directly with a rulesheet to prove the prompt carries it.
-  const { reviewPrompt, BUILTIN_RULES } = await import('../src/reflect.ts')
+  const { reviewPrompt, BUILTIN_RULES } = await import('../src/reflect/index.ts')
   const text = reviewPrompt({
     scope: 's1', command: 'touch /tmp/x', cls: 'outside-workspace', reason: 'flagged',
     userMessages: ['do the thing'],
@@ -205,12 +205,12 @@ test('a rulesheet allow rule lets the reviewer wave a normally-blocked call thro
   // action it returns allow for a call the per-call judgment would block. The
   // harness reviewer reads the prompt the Reflector built (rulesheet included).
   const h = harness(async (input) => {
-    const { reviewPrompt } = await import('../src/reflect.ts')
+    const { reviewPrompt } = await import('../src/reflect/index.ts')
     const text = reviewPrompt(input)
     return /deploying with \.\/deploy\.sh is a standing authorization/.test(text) ? 'allow' : 'ask'
   })
   // Give the Reflector a rulesheet with a standing allow for deploys.
-  const { BUILTIN_RULES } = await import('../src/reflect.ts')
+  const { BUILTIN_RULES } = await import('../src/reflect/index.ts')
   h.core.reflect.rulesheet = {
     allow: [...BUILTIN_RULES.allow, 'deploying with ./deploy.sh is a standing authorization'],
     deny: [], environment: [],

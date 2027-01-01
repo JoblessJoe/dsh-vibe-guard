@@ -1,5 +1,5 @@
 import type { VibeGuard } from '../guard.ts'
-import { semKey } from '../reflect.ts'
+import { semKey } from '../reflect/index.ts'
 import { CALL_MAP_CAP } from '../consts.ts'
 import { BENIGN, NEVER_REVIEWABLE, PM_READONLY } from './call-classes.ts'
 import { userMessagesFor } from './session-messages.ts'

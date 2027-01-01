@@ -13,7 +13,7 @@ import { classify, resolvePath, dumpsEnvironment, isSecretPath } from '../src/cl
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, userNamedProject } from '../src/gate/index.ts'
 import { STRICT_TABLE, DEFAULT_TABLE, urlCarriesData } from '../src/policy.ts'
-import { Reflector, reviewPrompt, neutralizeUntrusted, FAILURE_COOLDOWN_MS, REVIEW_SYSTEM, type ReviewInput } from '../src/reflect.ts'
+import { Reflector, reviewPrompt, neutralizeUntrusted, FAILURE_COOLDOWN_MS, REVIEW_SYSTEM, type ReviewInput } from '../src/reflect/index.ts'
 import { redactText, redactValue, REDACTED } from '../src/redact.ts'
 import { setLogSink, resetLog, logWarn, logCounts } from '../src/log.ts'
 import { Telemetry } from '../src/tools/telemetry.ts'

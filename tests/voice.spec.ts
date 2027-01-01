@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createAnswerer, createDenialRewriter, decideAutoTier } from '../src/gate/index.ts'
-import { Reflector, type ReviewInput, type Verdict } from '../src/reflect.ts'
+import { Reflector, type ReviewInput, type Verdict } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'
@@ -232,7 +232,7 @@ test('a reviewer FAILURE is reported as a failure, not as a classifier refusal, 
 })
 
 test('unreadable reviewer output is a failure too', async () => {
-  const { parseVerdictDetail } = await import('../src/reflect.ts')
+  const { parseVerdictDetail } = await import('../src/reflect/index.ts')
   assert.match(parseVerdictDetail('I think maybe').failed ?? '', /no readable verdict/)
   assert.equal(parseVerdictDetail('{"decision":"ask","reason":"x"}').failed, undefined)
 })

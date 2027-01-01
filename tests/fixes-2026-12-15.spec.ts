@@ -18,8 +18,8 @@ import { RuleStore } from '../src/rules.ts'
 // `undefined` through both of those paths under tsx (a string-specific loader
 // artifact — the esbuild bundle and direct member access are unaffected, and
 // sibling names like `mergeRulesheet` destructure fine). See BUGS.md BUG-65.
-import * as reflect from '../src/reflect.ts'
-import type { ReviewInput, VerdictDetail } from '../src/reflect.ts'
+import * as reflect from '../src/reflect/index.ts'
+import type { ReviewInput, VerdictDetail } from '../src/reflect/index.ts'
 const { Reflector, parseVerdictDetail, BUILTIN_RULES } = reflect
 const mergedRuleset = reflect.mergedRulesheet
 import { UserTextTracker } from '../src/user-text.ts'

@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 const { ToolExecutionPipeline } = await import((process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/pipeline.js')
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, userMessagesFor } from '../src/gate/index.ts'
-import { Reflector, reviewPrompt, type ReviewInput, type Verdict } from '../src/reflect.ts'
+import { Reflector, reviewPrompt, type ReviewInput, type Verdict } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 
 const WORKSPACE = '/home/u/work/vibe-guard'
