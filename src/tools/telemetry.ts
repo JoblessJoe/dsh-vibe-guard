@@ -214,7 +214,6 @@ export class Telemetry {
     return { alive: this.db !== null && !this.dead, written: this.written, failed: this.failed, lastError: this.lastError }
   }
 
-
   /**
    * C1/C5: persisted decisions (survive a restart), filtered, newest first. Rows
    * are already redacted at write time; `review` (the reviewer's prompt + answer

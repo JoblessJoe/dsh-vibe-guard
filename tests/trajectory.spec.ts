@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { STRICT_TABLE } from '../src/policy.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { createGate, createDenialRewriter, CHAT_TAG } from '../src/gate/index.ts'
-import { buildRoutes } from '../src/routes.ts'
+import { buildRoutes } from '../src/routes/index.ts'
 import { Trajectory } from '../src/trajectory.ts'
 
 const SESSION_MOD = (process.env.DSH_SRC ?? '/nonexistent') + '/packages/core/session/lib/index.js'

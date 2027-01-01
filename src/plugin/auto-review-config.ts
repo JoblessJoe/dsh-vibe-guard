@@ -1,6 +1,5 @@
 import type { ProjectRulesConfig } from '../project-rules.ts'
 
-
 /**
  * Auto-approval reviewer config. The reviewer is a separate model call that fires
  * ONLY when the deterministic gate would block — that is the efficiency argument

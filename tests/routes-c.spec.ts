@@ -9,7 +9,7 @@ import { DEFAULT_TABLE } from '../src/policy.ts'
 import { VibeGuard } from '../src/guard.ts'
 import { Reflector } from '../src/reflect/index.ts'
 import { Telemetry } from '../src/tools/telemetry.ts'
-import { buildRoutes } from '../src/routes.ts'
+import { buildRoutes } from '../src/routes/index.ts'
 
 const mk = () => {
   const g = new VibeGuard(DEFAULT_TABLE)

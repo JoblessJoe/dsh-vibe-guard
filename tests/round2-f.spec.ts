@@ -14,7 +14,7 @@ import { VibeGuard } from '../src/guard.ts'
 import { createGate } from '../src/gate/index.ts'
 import { Trajectory } from '../src/trajectory.ts'
 import { Telemetry } from '../src/tools/telemetry.ts'
-import { buildRoutes } from '../src/routes.ts'
+import { buildRoutes } from '../src/routes/index.ts'
 import { redactText, redactValue, REDACTED } from '../src/redact.ts'
 
 const WS = '/home/u/work/app'

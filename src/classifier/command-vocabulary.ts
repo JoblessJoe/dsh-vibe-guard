@@ -21,7 +21,6 @@ export const READ_ONLY = new Set([
   'cd', 'pushd', 'popd', 'true', 'false', 'test', '[', 'sleep', 'hostname', 'export', 'wait', 'history',
 ])
 
-
 /** Write commands that are safe when every target is inside the workspace. */
 export const WRITE_COMMANDS = new Set([
   'write', 'edit', 'touch', 'mkdir', 'cp', 'mv', 'tee', 'ln', 'install',

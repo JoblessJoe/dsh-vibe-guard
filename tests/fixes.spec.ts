@@ -20,7 +20,7 @@ import { NetworkGate } from '../src/network.ts'
 import { CapabilityRegistry } from '../src/capabilities.ts'
 import { VibeGuard, statusScope } from '../src/guard.ts'
 import { createGate, createAnswerer } from '../src/gate/index.ts'
-import { buildRoutes } from '../src/routes.ts'
+import { buildRoutes } from '../src/routes/index.ts'
 import { resolve as pathResolve } from 'node:path'
 import { mkdirSync, symlinkSync, unlinkSync, rmdirSync, existsSync } from 'node:fs'
 const resolveRelativeForTest = (root: string, raw: string) => pathResolve(root, raw)

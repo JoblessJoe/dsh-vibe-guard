@@ -17,7 +17,7 @@ import { RuleStore } from '../src/rules.ts'
 import { Reflector } from '../src/reflect/index.ts'
 import { UserTextTracker } from '../src/user-text.ts'
 import { Telemetry } from '../src/tools/telemetry.ts'
-import { buildRoutes } from '../src/routes.ts'
+import { buildRoutes } from '../src/routes/index.ts'
 
 const WS = '/home/u/work/app'
 const session = { id: 's1', header: { cwd: WS } }
