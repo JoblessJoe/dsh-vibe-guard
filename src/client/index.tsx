@@ -25,7 +25,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { Tier, VibeGuardView, VibeGuardState } from './face.ts'
 import { NS, de, en } from './locales.ts'
 import { VibeGuardSelect, type VibeGuardSelectInjected } from './VibeGuardSelect.tsx'
-import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './VibeGuardTab.tsx'
+import { VibeGuardTab, VibeGuardTitle, type VibeGuardTabInjected } from './tab/index.ts'
 
 export const name = 'dsh-vibe-guard-client'
 
@@ -246,5 +246,5 @@ export function apply(ctx: ClientContext): void {
   )), 'vibe-guard: title')
 }
 
-export type { VibeGuardTabInjected } from './VibeGuardTab.tsx'
+export type { VibeGuardTabInjected } from './tab/index.ts'
 export type { VibeGuardState, VibeGuardView, VibeGuardFace, Tier } from './face.ts'
