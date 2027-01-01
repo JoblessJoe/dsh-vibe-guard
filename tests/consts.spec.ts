@@ -79,7 +79,7 @@ test('the negation word list is one shared source, compiled on both sides', () =
 
 test('the own-store phrase is one definition (issue 3 regression guard)', () => {
   assert.equal(OWN_STORE, "the agent's own store (memory, telemetry, audit logs)")
-  // telfixes.spec asserts the rulesheet references it three times; this pins
+  // telemetry-analysis-fixes.spec asserts the rulesheet references it three times; this pins
   // the constant itself so the phrase cannot be re-inlined anywhere.
   const src = readFileSync(new URL('../src/reflect/index.ts', import.meta.url), 'utf8')
   assert.equal(/const OWN_STORE = /.test(src), false, 'OWN_STORE is not redefined in reflect/index.ts')

@@ -8,7 +8,7 @@
  * approval in its user messages, and (2) the stale `ask` verdict (60s dedupe)
  * blocked a retry without a fresh review.
  *
- * Run: node --import tsx --test tests/fixes-2026-12-17.spec.ts
+ * Run: node --import tsx --test tests/user-chat-approval-reaches-reviewer.spec.ts
  */
 import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'

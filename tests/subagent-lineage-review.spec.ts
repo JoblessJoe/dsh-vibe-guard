@@ -6,7 +6,7 @@
  * up to the closest ancestor with user messages and hands those to the reviewer,
  * labeled as task context.
  *
- * Run: node --import tsx --test tests/fixes-2026-12-17-subagent.spec.ts
+ * Run: node --import tsx --test tests/subagent-lineage-review.spec.ts
  */
 import { STRICT_TABLE } from '../src/policy/index.ts'
 import { test } from 'node:test'

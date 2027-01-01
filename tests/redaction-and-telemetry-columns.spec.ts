@@ -1,7 +1,7 @@
 /**
  * Round-2 section F (2026-12-29): redaction perf + gaps, transparency gaps,
  * telemetry columns. Findings R5 R11 R13 R14 R15 R16 R23 R24 R25.
- * Run: node --import tsx --test tests/round2-f.spec.ts
+ * Run: node --import tsx --test tests/redaction-and-telemetry-columns.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

@@ -1,7 +1,7 @@
 /**
  * Telemetry-analysis fixes (NOTES-TELEMETRY-2026-12-26.md), issue by issue.
  * Each test pins one fix; run:
- *   node --import tsx --test tests/telfixes.spec.ts
+ *   node --import tsx --test tests/telemetry-analysis-fixes.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

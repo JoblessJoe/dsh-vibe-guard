@@ -2,7 +2,7 @@
  * Round-2 section E (review R4, R8, R9, R12, R17, R19, R21, R22): gate authority order,
  * memory bypass, question-reply authority, suggestions/accept, forged guard lines,
  * provenance, /explain, substring user-text match. Try-to-break style, real createGate.
- * Run: node --import tsx --test tests/hardening-2026-12-29-e.spec.ts
+ * Run: node --import tsx --test tests/gate-authority-order.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

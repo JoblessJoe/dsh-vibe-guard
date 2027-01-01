@@ -1,7 +1,7 @@
 /**
  * Section D (classifier / policy / network / rule matching): R1, R2, R3, R6, R7, R10, R18.
  * Each test tries to BREAK a claim through the real createGate / classify.
- * Run: node --import tsx --test tests/hardening-2026-12-29-d.spec.ts
+ * Run: node --import tsx --test tests/classifier-policy-network-attacks.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

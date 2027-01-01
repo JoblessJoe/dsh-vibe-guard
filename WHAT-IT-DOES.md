@@ -19,7 +19,7 @@ approval-model review (below).
 
 ## Defaults — "steer" posture (updated 2026-12-12)
 Goal: less asking than Workspace Write, insurance against small-model blunders (not an adversary).
-- **The shipped table (`DEFAULT_TABLE`, `src/policy.ts`):** `read-only`, `workspace-write`, `exec`, **`outside-workspace` and `network` = auto**;
+- **The shipped table (`DEFAULT_TABLE`, `src/policy/class-tables.ts`):** `read-only`, `workspace-write`, `exec`, **`outside-workspace` and `network` = auto**;
   `destructive` and `secrets` = ask (→ the reviewer at the auto tier); `rule-write` = ask, never auto. So the reviewer only sees destructive/secrets
   calls, unparseable commands, and network/outside-workspace calls the classifier flags on their own (a host off the allowlist, a data-carrying fetch);
   everything else passes on its class, and the host sandbox is the real fence. Stricter postures (`STRICT_TABLE`, or your own `table`) put
@@ -101,7 +101,7 @@ Goal: less asking than Workspace Write, insurance against small-model blunders (
   or 3 identical approvals. Revoke from the tab.
 - User rules persist in `~/.dsh/vibe-guard-rules.jsonl` (allow / deny / never-read, session or project scope).
   A rule can only be created by a confirmed call and only from text the user typed.
-- The ledger, grants, network allowlist and audit are **in memory only** (lost on restart — fail-closed: a restart can only make the guard stricter; pinned by `tests/hardening-2026-12-29-a.spec.ts`). Rules persist.
+- The ledger, grants, network allowlist and audit are **in memory only** (lost on restart — fail-closed: a restart can only make the guard stricter; pinned by `tests/authority-boundary.spec.ts`). Rules persist.
 
 ## Tools the guard does not gate (audited 2026-12-29)
 The gate classifies `bash`/`pwsh`/`shell`/`terminal` (command), `write`/`edit`/`read` (path), and — since A3 — three

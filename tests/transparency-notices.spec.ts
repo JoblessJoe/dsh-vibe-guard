@@ -4,7 +4,7 @@
  * calls stay chat-silent EXCEPT sandbox escalations and secrets lifts.
  * Uses a capturing append, so no harness checkout is needed.
  *
- * Run: node --import tsx --test tests/transparency-b.spec.ts
+ * Run: node --import tsx --test tests/transparency-notices.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

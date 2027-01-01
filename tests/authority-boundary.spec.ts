@@ -1,6 +1,6 @@
 /**
  * Section A (authority boundary) of PLAN-hardening-2026-12-29: each test tries to BREAK
- * one "the agent cannot X" claim. Run: node --import tsx --test tests/hardening-2026-12-29-a.spec.ts
+ * one "the agent cannot X" claim. Run: node --import tsx --test tests/authority-boundary.spec.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
