@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { VibeGuard } from '../guard/index.ts'
 import type { UserTextTracker } from '../user-text.ts'
-import type { TelemetryConfig } from '../tools/telemetry.ts'
+import type { TelemetryConfig } from '../telemetry/telemetry.ts'
 import { setCapped } from '../consts.ts'
 
 /**

@@ -13,7 +13,7 @@ import { DEFAULT_TABLE } from '../src/policy/index.ts'
 import { VibeGuard } from '../src/guard/index.ts'
 import { createGate } from '../src/gate/index.ts'
 import { Trajectory } from '../src/trajectory.ts'
-import { Telemetry } from '../src/tools/telemetry.ts'
+import { Telemetry } from '../src/telemetry/telemetry.ts'
 import { buildRoutes } from '../src/routes/index.ts'
 import { redactText, redactValue, REDACTED } from '../src/redact.ts'
 

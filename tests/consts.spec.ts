@@ -93,7 +93,7 @@ test('plugin file paths live in one module', () => {
   // mentions the default location in a doc comment is fine — the check is for
   // path-construction code, i.e. homedir()/join() at the old sites).
   const indexSrc = readModuleSources('plugin')
-  const telemetrySrc = readFileSync(new URL('../src/tools/telemetry.ts', import.meta.url), 'utf8')
+  const telemetrySrc = readFileSync(new URL('../src/telemetry/telemetry.ts', import.meta.url), 'utf8')
   assert.equal(/homedir\(\)/.test(indexSrc), false, 'index.ts builds no paths — it imports from paths.ts')
   assert.equal(/homedir\(\)/.test(telemetrySrc), false, 'telemetry.ts builds no paths — it imports TELEMETRY_DB from paths.ts')
 })

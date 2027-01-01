@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { VibeGuard } from '../guard/index.ts'
-import { Telemetry, type TelemetryConfig } from '../tools/telemetry.ts'
+import { Telemetry, type TelemetryConfig } from '../telemetry/telemetry.ts'
 
 /**
  * Local telemetry (OFF by default; `telemetry.enabled: true` opts in): persist every decision and lifecycle

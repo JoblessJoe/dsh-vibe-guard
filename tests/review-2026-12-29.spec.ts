@@ -16,7 +16,7 @@ import { STRICT_TABLE, DEFAULT_TABLE, urlCarriesData } from '../src/policy/index
 import { Reflector, reviewPrompt, neutralizeUntrusted, FAILURE_COOLDOWN_MS, REVIEW_SYSTEM, type ReviewInput } from '../src/reflect/index.ts'
 import { redactText, redactValue, REDACTED } from '../src/redact.ts'
 import { setLogSink, resetLog, logWarn, logCounts } from '../src/log.ts'
-import { Telemetry } from '../src/tools/telemetry.ts'
+import { Telemetry } from '../src/telemetry/telemetry.ts'
 import { Trajectory } from '../src/trajectory.ts'
 import { RulesheetStore } from '../src/rulesheet-store.ts'
 import { RuleStore } from '../src/rules.ts'
