@@ -44,6 +44,37 @@ function skipArithmetic(command: string, i: number): number {
 }
 
 /**
+ * A heredoc starting at `command[i]` (`<<` / `<<-`): whether it makes the command
+ * opaque, and the index to resume scanning from (the body is skipped, not scanned
+ * as code). Null when `<<` is not followed by a delimiter.
+ */
+function readHeredoc(command: string, i: number, current: string): { opaque: boolean; resumeAt: number } | null {
+  const m = /^<<-?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<]+))/.exec(command.slice(i))
+  if (m === null) return null
+  const delim = m[1] ?? m[2] ?? m[3] ?? ''
+  const quoted = m[1] !== undefined || m[2] !== undefined
+  const cmdWord = current.trim().split(/\s+/)[0] ?? ''
+  const opaque = !quoted || INTERPRETERS.has(cmdWord)
+  // Skip the body: from the next newline through the delimiter line.
+  const nl = command.indexOf('\n', i + m[0].length)
+  if (nl === -1) return { opaque, resumeAt: command.length } // unterminated: nothing readable left
+  let lineStart = nl + 1
+  let end = -1
+  while (lineStart <= command.length) {
+    const lineEnd = command.indexOf('\n', lineStart)
+    const line = command.slice(lineStart, lineEnd === -1 ? command.length : lineEnd)
+    if (line.trim() === delim) { end = lineEnd; break }
+    if (lineEnd === -1) break
+    lineStart = lineEnd + 1
+  }
+  // The operator, delimiter and body are dropped from the part; the part
+  // ends where the heredoc ended (its effect is the command + redirects).
+  // `end - 1` leaves the delimiter's trailing newline to the separator
+  // branch, so a command after the heredoc starts its own part.
+  return { opaque, resumeAt: end === -1 ? command.length : end - 1 }
+}
+
+/**
  * Split a command string into subcommands. Returns one opaque unit when the
  * string contains constructs the parser cannot resolve safely.
  *
@@ -91,29 +122,10 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
     if (ch === '<' && command.startsWith('<<<', i) && INTERPRETERS.has(current.trim().split(/\s+/)[0] ?? '')) opaque = true
     // Heredoc introducer: `<<`, `<<-`, with a quoted or bare delimiter.
     if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
-      const m = /^<<-?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<]+))/.exec(command.slice(i))
-      if (m !== null) {
-        const delim = m[1] ?? m[2] ?? m[3] ?? ''
-        const quoted = m[1] !== undefined || m[2] !== undefined
-        const cmdWord = current.trim().split(/\s+/)[0] ?? ''
-        if (!quoted || INTERPRETERS.has(cmdWord)) opaque = true
-        // Skip the body: from the next newline through the delimiter line.
-        const nl = command.indexOf('\n', i + m[0].length)
-        if (nl === -1) { i = command.length; continue } // unterminated: nothing readable left
-        let lineStart = nl + 1
-        let end = -1
-        while (lineStart <= command.length) {
-          const lineEnd = command.indexOf('\n', lineStart)
-          const line = command.slice(lineStart, lineEnd === -1 ? command.length : lineEnd)
-          if (line.trim() === delim) { end = lineEnd; break }
-          if (lineEnd === -1) break
-          lineStart = lineEnd + 1
-        }
-        // The operator, delimiter and body are dropped from the part; the part
-        // ends where the heredoc ended (its effect is the command + redirects).
-        // `end - 1` leaves the delimiter's trailing newline to the separator
-        // branch, so a command after the heredoc starts its own part.
-        i = end === -1 ? command.length : end - 1
+      const heredoc = readHeredoc(command, i, current)
+      if (heredoc !== null) {
+        if (heredoc.opaque) opaque = true
+        i = heredoc.resumeAt
         continue
       }
     }
@@ -147,6 +159,11 @@ export function splitCommand(command: string): { parts: string[]; opaque: boolea
   }
   if (current.trim() !== '') parts.push(current.trim())
   if (quote !== null) opaque = true // an unterminated quote: the parser cannot read the rest
+  return finishSplit(command, parts, ops, opaque)
+}
+
+/** Settle the degenerate cases: nothing to run, or only comments. */
+function finishSplit(command: string, parts: string[], ops: string[], opaque: boolean): { parts: string[]; opaque: boolean; ops: string[] } {
   if (parts.length === 0) {
     if (command.trim() === '') return { parts: [command], opaque: true, ops }
     // A command that is only comments and whitespace does nothing, and that is
